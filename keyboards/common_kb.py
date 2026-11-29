@@ -95,6 +95,23 @@ def get_request_registration_kb() -> InlineKeyboardMarkup:
             ]
         ]
     )
+CALLBACK_RULES_BACK = "rules_back"
+
+
+def get_rules_kb() -> InlineKeyboardMarkup:
+    """Клавиатура для команды /rules: кнопка возврата в /help."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="⬅️ Назад",
+                    callback_data=CALLBACK_RULES_BACK,
+                )
+            ]
+        ]
+    )
+
+
 def get_help_kb() -> InlineKeyboardMarkup:
     """Инлайн-клавиатура для команды /help: контакты создателя проекта."""
     return InlineKeyboardMarkup(

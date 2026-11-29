@@ -17,7 +17,7 @@ from config import CHIEF_COACH_ID
 from keyboards import get_coach_main_menu_sync
 from keyboards.coach_kb import get_approve_user_kb
 from keyboards.skater_kb import get_student_main_menu
-from keyboards.common_kb import get_help_kb
+from keyboards.common_kb import get_help_kb, get_rules_kb, CALLBACK_RULES_BACK
 from states.workout_states import StudentWorkoutStates, CoachWorkoutStates
 from states.skater_states import (
     SkaterRegistrationStates,
@@ -94,20 +94,66 @@ logger = logging.getLogger(__name__)
 router = Router()
 
 
+HELP_TEXT = (
+    "🆘 <b>Поддержка и контакты Roller Heroes</b>\n\n"
+    "📖 <b>Полезные команды и справка:</b>\n"
+    "• /rules — как читать отчёт о тренировке, как считаются очки 🏅 и опыт ✨\n\n"
+    "📩 <b>Пиши мне напрямую, если:</b>\n"
+    "• Хочешь подключить к боту свою <b>роллер-школу, клуб или сообщество</b> "
+    "и получить права тренера.\n"
+    "• Нашёл баг, заметил неточность в расчётах или есть идея по улучшению продукта.\n\n"
+    "👇 <b>Выбери удобный способ связи:</b>"
+)
+
+
 @router.message(Command("help"))
 async def cmd_help(message: Message) -> None:
     """Хэндлер команды /help: поддержка, контакты и подключение школ."""
-    await message.answer(
-        "🆘 <b>Поддержка и контакты Roller Heroes</b>\n\n"
-        "Привет! Я Александр — тренер и создатель этого проекта.\n\n"
-        "📩 <b>Пиши мне напрямую, если:</b>\n"
-        "• Хочешь подключить к боту свою <b>роллер-школу, клуб или сообщество</b> "
-        "и получить права тренера.\n"
-        "• Нашёл баг, заметил неточность в расчётах или есть идея по улучшению продукта.\n\n"
-        "👇 <b>Выбери удобный способ связи:</b>",
-        reply_markup=get_help_kb(),
-        parse_mode="HTML",
+    await message.answer(HELP_TEXT, reply_markup=get_help_kb(), parse_mode="HTML")
+
+
+RULES_TEXT = (
+    "📖 <b>Как устроен отчёт тренировки</b>\n\n"
+    "В шапке каждой тренировки ты видишь свой прогресс и требования для максимума баллов:\n"
+    "<code>Зачет: ✨ 5/5 ✅ • 🏅 8/8 ✅ • Категории: 3/1 ✅</code>\n\n"
+    "🔹 <b>Значки рядом с трюками:</b>\n"
+    "• 🏅 — трюк вошёл в зачёт спортивных очков.\n"
+    "• ✨ — трюк вошёл в зачёт опыта (EXP).\n"
+    "• 🏅✨ — трюк сработал сразу в обоих зачётах!\n\n"
+    "🏅 <b>Спортивные очки (мастерство)</b>\n"
+    "• Бот берёт 8 лучших трюков за тренировку и считает их средний балл.\n"
+    "• Бонус за плотность (от 0 до +5 очк.): начисляется, если твоя топ-восьмёрка "
+    "и следующие 5 трюков за ней идут ровно, без сильных провалов по сложности.\n"
+    "• Уникальные трюки (например, BACK COBRA) учитываются в зачёте только 1 раз.\n\n"
+    "✨ <b>Опыт / EXP (прокачка уровня)</b>\n"
+    "• В зачёт идёт от 5 до 15 трюков — точная цель указана в шапке (✨ 5/5).\n"
+    "• С ростом уровня растёт число категорий трюков, которые нужно закрыть, "
+    "чтобы не потерять часть опыта.\n"
+    "• Чем выше твой уровень, тем меньше опыта дают слишком простые трюки — "
+    "система мотивирует учить новое. Эта механика будет ощущаться на высоких уровнях.\n\n"
+    "🧩 <b>Как работают связки</b>\n"
+    "• В расчёте опыта ✨ связка считается как один целый элемент "
+    "(иногда ради фарма опыта выгоднее сделать трюк отдельно).\n"
+    "• 🏅спортивные очки: отдельный элемент связки может попасть в зачет по очкам.\n"
+    "• Бонус за связку: учитываются плотность баллов за трюки и порядок сложности внутри неё.\n\n"
+    "🤝 <b>Система построена на принципах честной игры:</b>\n в группирующих трюках "
+    "(например, FLAT SHIFTS) выбирай элементы осознанно и не дублируй одно и то же."
+)
+
+
+@router.message(Command("rules"))
+async def cmd_rules(message: Message) -> None:
+    """Хэндлер команды /rules: справка об отчёте тренировки."""
+    await message.answer(RULES_TEXT, reply_markup=get_rules_kb(), parse_mode="HTML")
+
+
+@router.callback_query(F.data == CALLBACK_RULES_BACK)
+async def rules_back(callback: CallbackQuery) -> None:
+    """Кнопка «Назад» из /rules — возврат к экрану /help."""
+    await callback.message.edit_text(
+        HELP_TEXT, reply_markup=get_help_kb(), parse_mode="HTML"
     )
+    await callback.answer()
 
 
 @router.message(Command("start"))
@@ -130,6 +176,7 @@ async def cmd_start(message: Message, state: FSMContext, session: AsyncSession):
             f"👋 Привет, <b>{escape(full_name)}</b>!\n\n"
             "🛼 Добро пожаловать в <b>Roller Heroes</b> — твой трекер тренировок по фристайл-слалому.\n"
             "Здесь ты закрываешь трюки, фармишь опыт (EXP), прокачиваешь персонажа и штурмуешь рейтинги!\n\n"
+            "ℹ️ Полезные команды и обратная связь — /help\n"
             "✨ <b>Чтобы начать прокачку и открыть полный доступ к рейтингам, нажми «📝 Зарегистрироваться» внизу.</b>\n"
             "<i>(Гостям доступна база трюков и только ТОП-10 лучших райдеров).</i>",
             reply_markup=get_guest_menu(),
@@ -947,9 +994,7 @@ async def toggle_test_mode(message: Message, state: FSMContext, session: AsyncSe
 
         # Активная тренировка ИМЕННО этого тренера (не чужая и не соло)
         coach = (
-            await session.execute(
-                select(User).where(User.telegram_id == tg_id)
-            )
+            await session.execute(select(User).where(User.telegram_id == tg_id))
         ).scalar_one_or_none()
         active_w = (
             await session.execute(
@@ -1016,8 +1061,10 @@ async def view_users(message: Message, session: AsyncSession):
         return
 
     users = (
-        await session.execute(select(User).order_by(User.id.desc()).limit(10))
-    ).scalars().all()
+        (await session.execute(select(User).order_by(User.id.desc()).limit(10)))
+        .scalars()
+        .all()
+    )
 
     if not users:
         await message.answer("В базе пока нет пользователей.")
@@ -1031,7 +1078,11 @@ async def view_users(message: Message, session: AsyncSession):
     sep = "-" * len(header)
     lines = [header, sep]
     for u in users:
-        tg_link = f"<a href='tg://user?id={u.telegram_id}'>{u.telegram_id}</a>" if u.telegram_id else ""
+        tg_link = (
+            f"<a href='tg://user?id={u.telegram_id}'>{u.telegram_id}</a>"
+            if u.telegram_id
+            else ""
+        )
         lines.append(
             f"{u.id:<4} {tg_link:<14} {u.role:<10} "
             f"{str(u.full_name or '')[:20]:<20} {str(u.is_approved):<13} "
