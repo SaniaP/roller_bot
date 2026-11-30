@@ -183,11 +183,18 @@ async def calculate_workout_result(
         raw_combo_xp = (
             combo_points * base_ratio * avg_quantity * 1.4 * length_bonus
         )
-        combo_tiers = [trick.trick_tier for trick in combo_tricks]
-        avg_tier = round(sum(combo_tiers) / len(combo_tiers)) if combo_tiers else 1
-        xp_multiplier = await _xp_multiplier_for_tier(
-            skater.level, avg_tier, db_session
-        )
+        # Сохраняем текущую формулу, видимую в журнале: штраф связки
+        # определяется тиром последнего шага (а не средним тиром всех шагов).
+        last_trick = trick_by_id.get(steps[-1].trick_id)
+        penalty_tier = last_trick.trick_tier if last_trick else 1
+        level_diff = skater.level - penalty_tier
+        xp_multiplier = 1.0
+        if level_diff > 0:
+            penalty = await db_session.scalar(
+                select(XpPenalty).where(XpPenalty.level_difference == level_diff)
+            )
+            if penalty:
+                xp_multiplier = float(penalty.xp_multiplier)
         standalone_combo_xp = max(0, int(raw_combo_xp * xp_multiplier))
         combos[combo_id] = {
             "combo_id": combo_id,
@@ -198,7 +205,7 @@ async def calculate_workout_result(
             "standalone_xp": standalone_combo_xp,
             "raw_xp": round(raw_combo_xp, 4),
             "xp_multiplier": xp_multiplier,
-            "avg_trick_tier": avg_tier,
+            "xp_penalty_tier": penalty_tier,
             "sport_k": 0,
             "sport_n": len(steps),
             "sport_ratio": 1.0,
