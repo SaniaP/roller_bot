@@ -31,7 +31,6 @@ from models import (
 from calculator import (  # noqa: F401 — используется в хендлерах ниже и внешними импортами
     calculate_single_trick,
     calculate_workout_result,
-    calculate_current_workout_totals,
     check_level_up,
 )
 from keyboards.skater_kb import (
