@@ -1,6 +1,7 @@
 ﻿"""Статистика: список учеников с сортировкой по уровню и профиль с разбивкой по тренировкам."""
 
 import logging
+import json
 from datetime import date, datetime
 from html import escape
 
@@ -19,6 +20,8 @@ from aiogram.filters.callback_data import CallbackData
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, or_, and_
+
+from calculator import calculate_workout_result
 
 from models import (
     STATUS_ACTIVE,
@@ -834,6 +837,124 @@ async def _level_reqs_at_workout(
     return reqs_by_level.get(level) or await session.get(LevelExperience, student.level)
 
 
+def build_workout_log_text_from_result(
+    workout: Workout,
+    reg: WorkoutRegistration,
+    student: User,
+    logs: list[tuple[TrickLog, Trick | None]],
+    result: dict,
+) -> str:
+    """Отрисовывает готовый расчёт. Никаких формул/повторных выборок здесь нет."""
+    date_str = workout.date.strftime("%d.%m.%Y") if workout.date else "—"
+    status_str = "🟢 Идет сейчас" if workout.status == STATUS_ACTIVE else "🏁 Завершена"
+    parts = [f"🛹 <b>Тренировка №{workout.id}</b> • {date_str} ({status_str})"]
+    if not logs:
+        parts.append("Трюки не записаны.")
+        return "\n".join(parts)
+
+    sport = result["sport"]
+    xp = result["xp"]
+    categories = result["categories"]
+    parts.append(
+        f"🏅 {result['training_points']:.2f} очк. | ✨ +{result['training_xp']} EXP"
+    )
+    parts.append(
+        f"Зачет: ✨ {xp['used']}/{xp['limit']} "
+        f"{'✅' if xp['used'] >= xp['limit'] else '⚠️'} • "
+        f"🏅 {sport['used']}/8 "
+        f"{'✅' if sport['used'] >= 8 else '⚠️'} • "
+        f"Категории: {categories['count']}/{categories['required']} "
+        f"{'✅' if categories['count'] >= categories['required'] else '⚠️'}"
+    )
+
+    missing = categories["missing"]
+    if missing:
+        parts.append("⚠️ Штрафы:")
+        parts.append(
+            f"• Недобор категорий: -{categories['points_penalty']:.1f} очк."
+        )
+        parts.append(
+            f"• Недобор категорий: -{missing * 10}% EXP"
+        )
+
+    log_results = result.get("logs", {})
+    combos_by_id = {item["combo_id"]: item for item in result.get("combos", [])}
+    combo_groups: dict[str, list[tuple[TrickLog, Trick | None]]] = {}
+    singles: list[tuple[TrickLog, Trick | None]] = []
+    for pair in logs:
+        log, trick = pair
+        if log.combo_id and log.combo_id != "-":
+            combo_groups.setdefault(str(log.combo_id), []).append(pair)
+        else:
+            singles.append(pair)
+
+    # Порядок связок сохраняем по порядку их первого появления в логе.
+    for num, (combo_id, steps) in enumerate(combo_groups.items(), start=1):
+        steps.sort(key=lambda pair: (pair[0].combo_step or 0, pair[0].id))
+        combo = combos_by_id.get(combo_id, {})
+        sport_ratio = float(combo.get("sport_ratio", 1.0))
+        xp_ratio = float(combo.get("xp_ratio", 1.0))
+        combo_mark = (
+            (" 🏅" if combo.get("sport_selected") else "")
+            + ("✨" if combo.get("xp_selected") else "")
+        )
+        points_text = f"{float(combo.get('final_points', 0.0)):.2f}"
+        if sport_ratio < 1.0:
+            points_text += (
+                f" (исходно {float(combo.get('combo_points', 0.0)):.2f}"
+                f" ×{sport_ratio:.2f}; K/N={combo.get('sport_k', 0)}/"
+                f"{combo.get('sport_n', len(steps))})"
+            )
+        xp_text = f"+{int(combo.get('final_xp', 0))} EXP"
+        if xp_ratio < 1.0:
+            xp_text += (
+                f" (исходно {int(combo.get('standalone_xp', 0))}"
+                f" ×{xp_ratio:.2f}; K/N={combo.get('xp_k', 0)}/"
+                f"{combo.get('xp_n', len(steps))})"
+            )
+        parts.append(
+            f"\n🧩 <b>Связка №{num}</b> — {points_text} очк. | "
+            f"{xp_text}{combo_mark}"
+        )
+        for i, (log, trick) in enumerate(steps, start=1):
+            details = log_results.get(str(log.id), {})
+            mark = " 🏅" if details.get("sport_selected") else ""
+            name = trick.name if trick else f"Трюк #{log.trick_id}"
+            bonus = float(log.combo_bonus or 0.0)
+            delta = f" (+{bonus:.2f})" if bonus > 0 else ""
+            parts.append(f"{i}. {name}{mark}")
+            parts.append(
+                f"{log.quantity} кон. ({log.cone_line})"
+                f"{_mult_note(log.execution_multiplier)} — "
+                f"{float(log.calculated_points):.2f}{delta} очк."
+            )
+
+    if singles:
+        parts.append("\n🎯 <b>Одиночные трюки:</b>")
+        for log, trick in singles:
+            details = log_results.get(str(log.id), {})
+            marks = (
+                (" 🏅" if details.get("sport_selected") else "")
+                + ("✨" if details.get("xp_selected") else "")
+            )
+            name = trick.name if trick else f"Трюк #{log.trick_id}"
+            original_xp = int(details.get("xp_standalone", log.calculated_xp or 0))
+            final_xp = int(details.get("xp_final", original_xp))
+            ratio = details.get("xp_ratio")
+            xp_note = f"+{final_xp} EXP"
+            if ratio is not None and float(ratio) < 1.0:
+                xp_note += f" (исходно {original_xp}, ×{float(ratio):.2f})"
+            parts.append(f"• {name}{marks}")
+            parts.append(
+                f"{log.quantity} кон. ({log.cone_line})"
+                f"{_mult_note(log.execution_multiplier)} — "
+                f"{float(log.calculated_points):.1f} очк. | {xp_note}"
+            )
+
+    parts.append("\n🏅 — в зачет очков | ✨ — в зачет опыта")
+    return fit_telegram_text("\n".join(parts))
+
+
 def build_workout_log_text(
     workout: Workout,
     reg: WorkoutRegistration,
@@ -1353,13 +1474,37 @@ async def stats_workout_details(
         )
     ).all()
 
-    # Требования уровня на момент тренировки, а не текущие
-    level_reqs = await _level_reqs_at_workout(student, workout, session)
-    combo_exp = await _combo_exp_map(logs, student, session)
-    text = build_workout_log_text(workout, reg, student, logs, level_reqs, combo_exp)
+    # Закрытая новая тренировка отображается строго из сохранённого снимка.
+    # Исторический кеш также читается напрямую — без калькулятора и поиска настроек уровня.
+    if workout.status == STATUS_CLOSED and reg.final_result_json:
+        result = json.loads(reg.final_result_json)
+        text = build_workout_log_text_from_result(workout, reg, student, logs, result)
+    elif workout.status == STATUS_CLOSED and reg.legacy_display_text:
+        text = reg.legacy_display_text
+    elif workout.status == STATUS_ACTIVE:
+        level_reqs = await _level_reqs_at_workout(student, workout, session)
+        result = await calculate_workout_result(
+            [log for log, _trick in logs], student, session, level_reqs
+        )
+        text = build_workout_log_text_from_result(workout, reg, student, logs, result)
+    else:
+        # Backfill старой закрытой записи: одна старая отрисовка без изменения
+        # training_points/training_xp/User.xp, далее текст читается из кеша.
+        level_reqs = await _level_reqs_at_workout(student, workout, session)
+        combo_exp = await _combo_exp_map(logs, student, session)
+        text = build_workout_log_text(workout, reg, student, logs, level_reqs, combo_exp)
+        if workout.status == STATUS_CLOSED:
+            if reg.caused_level_up:
+                text = fit_telegram_text(text + "\n🔥 Уровень повышен на этой тренировке!")
+            reg.legacy_display_text = text
+            await session.commit()
 
     # 🔥 — по флагу, зафиксированному при закрытии тренировки
-    if workout.status == STATUS_CLOSED and reg.caused_level_up:
+    if (
+        workout.status == STATUS_CLOSED
+        and reg.caused_level_up
+        and not reg.legacy_display_text
+    ):
         text = fit_telegram_text(text + "\n🔥 Уровень повышен на этой тренировке!")
 
     builder = InlineKeyboardBuilder()

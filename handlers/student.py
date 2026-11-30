@@ -1,4 +1,5 @@
 ﻿import logging
+import json
 import uuid
 from typing import Optional
 from aiogram import Router, F, types
@@ -29,7 +30,7 @@ from models import (
 )
 from calculator import (  # noqa: F401 — используется в хендлерах ниже и внешними импортами
     calculate_single_trick,
-    calculate_current_workout_totals,
+    calculate_workout_result,
     check_level_up,
 )
 from keyboards.skater_kb import (
@@ -166,7 +167,39 @@ async def solo_start_workout(
     # Продолжаем самую свежую, остальные активные закрываем
     workout = active_w[0] if active_w else None
     if len(active_w) > 1:
+        # Старые зависшие личные тренировки финализируем новым калькулятором,
+        # а не просто меняем статус, иначе теряются начисления и снимок.
         for old in active_w[1:]:
+            old_reg = await session.scalar(
+                select(WorkoutRegistration).where(
+                    WorkoutRegistration.workout_id == old.id,
+                    WorkoutRegistration.student_id == user.id,
+                )
+            )
+            old_logs = (
+                await session.scalars(
+                    select(TrickLog).where(
+                        TrickLog.workout_id == old.id,
+                        TrickLog.student_id == user.id,
+                    )
+                )
+            ).all()
+            old_result = await calculate_workout_result(
+                old_logs, user, session
+            )
+            if old_reg:
+                old_reg.training_points = old_result["training_points"]
+                old_reg.training_xp = old_result["training_xp"]
+                old_reg.final_result_json = json.dumps(
+                    old_result, ensure_ascii=False
+                )
+                user.xp += old_result["training_xp"]
+                old_level, old_level_up = await check_level_up(
+                    user.level, user.xp, session
+                )
+                if old_level_up:
+                    user.level = old_level
+                    old_reg.caused_level_up = True
             old.status = STATUS_CLOSED
         await session.commit()
 
@@ -238,6 +271,15 @@ async def solo_finish_workout(
         )
         await state.clear()
         return
+    if workout.status == STATUS_CLOSED:
+        await message.answer(
+            "Эта тренировка уже завершена. Повторно EXP не начислялся.",
+            reply_markup=get_student_main_menu(
+                is_solo=True, is_coach=bool(user.is_athlete_mode)
+            ),
+        )
+        await state.clear()
+        return
 
     reg = (
         await session.execute(
@@ -260,12 +302,13 @@ async def solo_finish_workout(
         .all()
     )
 
-    final_points, final_xp = await calculate_current_workout_totals(
-        list(logs), user, session
-    )
+    final_result = await calculate_workout_result(list(logs), user, session)
+    final_points = final_result["training_points"]
+    final_xp = final_result["training_xp"]
     if reg:
         reg.training_points = final_points
         reg.training_xp = final_xp
+        reg.final_result_json = json.dumps(final_result, ensure_ascii=False)
     user.xp += final_xp
 
     new_level, level_upgraded = await check_level_up(user.level, user.xp, session)
@@ -293,27 +336,21 @@ async def solo_finish_workout(
     )
 
     if logs:
-        from handlers.coach.stats import _combo_exp_map, build_workout_log_text
-        from models import LevelExperience
+        from handlers.coach.stats import build_workout_log_text_from_result
 
-        logs_pairs = [(log, None) for log in logs]
         trick_map = {
             t.id: t
             for t in (
                 await session.scalars(
                     select(Trick).where(
-                        Trick.id.in_([l.trick_id for l, _t in logs_pairs])
+                        Trick.id.in_([log.trick_id for log in logs])
                     )
                 )
             ).all()
         }
-        pairs = [(log, trick_map.get(log.trick_id)) for log, _t in logs_pairs]
-        combo_exp = await _combo_exp_map(
-            [(log, t) for log, t in pairs if log.combo_id], user, session
-        )
-        level_reqs = await session.get(LevelExperience, user.level)
-        detail = build_workout_log_text(
-            workout, reg, user, pairs, level_reqs, combo_exp
+        pairs = [(log, trick_map.get(log.trick_id)) for log in logs]
+        detail = build_workout_log_text_from_result(
+            workout, reg, user, pairs, final_result
         )
         lvl_note = f"\n🔥 Уровень повышен на этой тренировке!" if level_upgraded else ""
         await message.answer(
@@ -661,8 +698,7 @@ async def student_today_stats(
     """Разбивка тренировки — та же, что в журнале тренировок тренера
     (build_workout_log_text): шапка с живым пересчетом, зачет, штрафы,
     связки блоками и одиночные трюки."""
-    from handlers.coach.stats import _combo_exp_map, build_workout_log_text
-    from models import LevelExperience
+    from handlers.coach.stats import build_workout_log_text_from_result
 
     user = (
         await session.execute(
@@ -737,14 +773,10 @@ async def student_today_stats(
     }
 
     pairs = [(log, trick_map.get(log.trick_id)) for log in logs]
-    combo_exp = await _combo_exp_map(
-        [(log, t) for log, t in pairs if log.combo_id], user, session
-    )
-    level_reqs = await session.get(LevelExperience, user.level)
-
-    # Тот же текст, что тренер видит в журнале тренировок
-    text = build_workout_log_text(
-        active_workout, reg, user, pairs, level_reqs, combo_exp
+    # Активный журнал использует тот же единый калькулятор, что и финализация.
+    preview = await calculate_workout_result(logs, user, session)
+    text = build_workout_log_text_from_result(
+        active_workout, reg, user, pairs, preview
     )
     await message.answer(
         text,

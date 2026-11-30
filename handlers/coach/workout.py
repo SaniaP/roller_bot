@@ -1,5 +1,6 @@
 ﻿"""Логика тренировки: старт/продолжение, добавление спортсменов, карточка, финализация..."""
 
+import json
 from aiogram import Router, F
 from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
@@ -22,7 +23,7 @@ from keyboards.coach_kb import (
     get_active_workout_kb,
     WorkoutAction,
 )
-from calculator import calculate_current_workout_totals, check_level_up
+from calculator import calculate_workout_result, check_level_up
 from handlers.coach.helpers import (
     get_coach_menu_for,
     get_coach_menu_for_tg,
@@ -68,7 +69,55 @@ async def coach_start_workout(
     if active_workouts:
         # Продолжаем самую свежую тренировку, остальные активные закрываем
         active_workout = active_workouts[0]
+        # Старые зависшие активные тренировки закрываем по тем же правилам,
+        # чтобы они не исчезали без расчёта и начисления EXP.
         for old in active_workouts[1:]:
+            old_regs = (
+                await session.execute(
+                    select(WorkoutRegistration).where(
+                        WorkoutRegistration.workout_id == old.id
+                    )
+                )
+            ).scalars().all()
+            old_student_ids = [reg.student_id for reg in old_regs]
+            old_students = {
+                user.id: user
+                for user in (
+                    await session.scalars(
+                        select(User).where(User.id.in_(old_student_ids or [0]))
+                    )
+                ).all()
+            }
+            old_logs = (
+                await session.scalars(
+                    select(TrickLog).where(TrickLog.workout_id == old.id)
+                )
+            ).all()
+            old_logs_by_student = {}
+            for log in old_logs:
+                old_logs_by_student.setdefault(log.student_id, []).append(log)
+
+            for old_reg in old_regs:
+                old_student = old_students.get(old_reg.student_id)
+                if not old_student:
+                    continue
+                old_result = await calculate_workout_result(
+                    old_logs_by_student.get(old_student.id, []),
+                    old_student,
+                    session,
+                )
+                old_reg.training_points = old_result["training_points"]
+                old_reg.training_xp = old_result["training_xp"]
+                old_reg.final_result_json = json.dumps(
+                    old_result, ensure_ascii=False
+                )
+                old_student.xp += old_result["training_xp"]
+                old_level, old_level_up = await check_level_up(
+                    old_student.level, old_student.xp, session
+                )
+                if old_level_up:
+                    old_student.level = old_level
+                    old_reg.caused_level_up = True
             old.status = STATUS_CLOSED
         await session.commit()
 
@@ -209,6 +258,9 @@ async def process_finish_workout(
     if not workout:
         await callback.answer("Ошибка: Тренировка не найдена", show_alert=True)
         return
+    if workout.status == STATUS_CLOSED:
+        await callback.answer("Эта тренировка уже завершена.", show_alert=True)
+        return
 
     # 1. Извлекаем все регистрации на эту тренировку
     registrations = (
@@ -279,14 +331,15 @@ async def process_finish_workout(
             registrations.remove(reg)
             continue
 
-        # Считаем финальные итоги через калькулятор
-        final_sport_score, final_xp_gain = await calculate_current_workout_totals(
-            student_logs, student, session
-        )
+        # Единственный финальный расчёт. Полная детализация сохраняется как снимок.
+        final_result = await calculate_workout_result(student_logs, student, session)
+        final_sport_score = final_result["training_points"]
+        final_xp_gain = final_result["training_xp"]
 
-        # Обновляем регистрационную запись тренировки
+        # Сохраняем итог и точные решения калькулятора для будущего /stats.
         reg.training_points = final_sport_score
         reg.training_xp = final_xp_gain
+        reg.final_result_json = json.dumps(final_result, ensure_ascii=False)
 
         # Начисляем опыт спортсмену глобально
         student.xp += final_xp_gain

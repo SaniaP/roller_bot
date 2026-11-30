@@ -248,96 +248,75 @@ async def show_skater_card_or_main_list(
         f"🎮 <b>Ранг:</b> {student.title} (Уровень: {student.level})",
     ]
 
-    # --- Связки блоками, затем одиночные трюки (как в журнале тренировки)
-    from handlers.coach.stats import _combo_exp_map, _workout_breakdown, _result_mark
-    from models import LevelExperience
+    # Активная карточка использует тот же единый калькулятор, что и финализация.
+    from calculator import calculate_workout_result
 
     pairs = [(log, tricks.get(log.trick_id)) for log in logs]
-    combo_exp = await _combo_exp_map(pairs, student, session)
-
-    level_reqs = await session.get(LevelExperience, student.level)
-    notes, penalties, combo_in_game, combo_in_sport, penalty_info = _workout_breakdown(
-        pairs, level_reqs, combo_exp
-    )
+    result = await calculate_workout_result(logs, student, session)
+    log_results = result.get("logs", {})
+    combo_results = {
+        item["combo_id"]: item for item in result.get("combos", [])
+    }
 
     combos: dict[str, list[tuple]] = {}
     singles: list[tuple] = []
     for log, trick in pairs:
-        if log.combo_id:
-            combos.setdefault(log.combo_id, []).append((log, trick))
+        if log.combo_id and log.combo_id != "-":
+            combos.setdefault(str(log.combo_id), []).append((log, trick))
         else:
             singles.append((log, trick))
 
     if combos:
         lines.append("")
         for cid, steps in combos.items():
-            steps.sort(key=lambda p: p[0].combo_step or 0)
+            steps.sort(key=lambda p: (p[0].combo_step or 0, p[0].id))
             names = " → ".join(t.name if t else "?" for _log, t in steps)
-            last_log = steps[-1][0]
-            combo_points = last_log.calculated_points + (last_log.combo_bonus or 0.0)
-            combo_xp = combo_exp.get(cid, 0)
+            combo = combo_results.get(cid, {})
+            marks = (
+                (" 🏅" if combo.get("sport_selected") else "")
+                + ("✨" if combo.get("xp_selected") else "")
+            )
+            combo_points = float(combo.get("final_points", 0.0))
+            combo_xp = int(combo.get("final_xp", 0))
             lines.append(
-                f"🧩 Связка: {names} — {combo_points:.1f} очков, +{combo_xp} EXP"
+                f"🧩 Связка: {names} — {combo_points:.1f} очков, "
+                f"+{combo_xp} EXP{marks}"
             )
 
     if singles:
         lines.append("")
         for log, trick in singles:
             name = trick.name if trick else "Трюк"
-            mark = _result_mark(notes.get(log.id))
-            lines.append(f"• {name}{mark}")
+            details = log_results.get(str(log.id), {})
+            marks = (
+                (" 🏅" if details.get("sport_selected") else "")
+                + ("✨" if details.get("xp_selected") else "")
+            )
+            xp_value = int(details.get("xp_final", log.calculated_xp or 0))
+            lines.append(f"• {name}{marks}")
             lines.append(
-                f"{log.quantity} кон. ({log.cone_line}) — {log.calculated_points:.1f} очк. | +{log.calculated_xp} EXP"
+                f"{log.quantity} кон. ({log.cone_line}) — "
+                f"{log.calculated_points:.1f} очк. | +{xp_value} EXP"
             )
 
-    # --- Живая шапка: итоги считаются через _workout_breakdown (единая
-    # логика с калькулятором и журналом ученика)
-    xp_used = sport_used = categories_count = 0
-    points_penalty = 0.0
-    if penalty_info:
-        xp_used = penalty_info.get("xp_used", 0)
-        sport_used = penalty_info.get("sport_used", 0)
-        categories_count = penalty_info.get("categories_count", 0)
-        points_penalty = penalty_info.get("points_penalty", 0.0)
-
-    # Очки: та же расширенная выборка, что в _workout_breakdown —
-    # шаги связок участвуют лично, плюс агрегат связки на последнем шаге
-    sport_results: list[float] = []
-    for log, _t in pairs:
-        sport_results.append(log.calculated_points)
-    for cid, steps in combos.items():
-        last_log = steps[-1][0]
-        sport_results.append(last_log.calculated_points + (last_log.combo_bonus or 0.0))
-    sport_results.sort(reverse=True)
-    base_points = sum(sport_results[:8]) / 8.0
-    live_score = round(base_points - points_penalty, 2)
-
-    # Опыт: агрегаты связок + одиночные трюки (шаги связок лично не в зачете).
-    # В зачет идут только max_logs лучших результатов — как в калькуляторе
-    # (топ-N по XP), а не сумма всего подряд.
-    xp_results: list[int] = list(combo_exp.values()) + [
-        log.calculated_xp for log, _t in pairs if not log.combo_id
-    ]
-    xp_results.sort(reverse=True)
-
-    max_logs = level_reqs.max_workout_logs if level_reqs else 10
-    live_xp = sum(xp_results[:max_logs])
-
-    min_categories = level_reqs.min_trick_categories if level_reqs else 3
+    categories = result["categories"]
+    sport = result["sport"]
+    xp = result["xp"]
 
     def _chk(done, total):
         return "✅" if done >= total else "⚠️"
 
     lines.append("")
     lines.append("Предварительно:")
-    pts_line = f"🏅 {live_score:.2f}"
-    if points_penalty:
-        pts_line += f" (- штраф {points_penalty:.1f})"
+    pts_line = f"🏅 {result['training_points']:.2f}"
+    if categories["points_penalty"]:
+        pts_line += f" (- штраф {categories['points_penalty']:.1f})"
     lines.append(
-        f"{pts_line} | ✨ +{live_xp} EXP\n"
-        f"Зачет: ✨ {xp_used}/{max_logs} {_chk(xp_used, max_logs)} • "
-        f"🏅 {sport_used}/8 {_chk(sport_used, 8)} • "
-        f"Кат: {categories_count}/{min_categories} {_chk(categories_count, min_categories)}"
+        f"{pts_line} | ✨ +{result['training_xp']} EXP\n"
+        f"Зачет: ✨ {xp['used']}/{xp['limit']} {_chk(xp['used'], xp['limit'])} • "
+        f"🏅 {sport['used']}/8 {_chk(sport['used'], 8)} • "
+        f"Кат: {categories['count']}/{categories['required']} "
+        f"{_chk(categories['count'], categories['required'])}"
     )
 
     card_text = "\n".join(lines)

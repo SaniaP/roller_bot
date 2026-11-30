@@ -9,6 +9,7 @@ from sqlalchemy import (
     ForeignKey,
     DateTime,
     Date,
+    Text,
     UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -150,8 +151,8 @@ class LevelExperience(Base):
 
     level: Mapped[int] = mapped_column(Integer, primary_key=True)
     required_xp: Mapped[int] = mapped_column(Integer)
-    max_workout_logs: Mapped[int] = mapped_column(Integer, default=10)
-    min_trick_categories: Mapped[int] = mapped_column(Integer, default=3)
+    max_workout_logs: Mapped[int] = mapped_column(Integer, default=5)
+    min_trick_categories: Mapped[int] = mapped_column(Integer, default=2)
 
 
 class XpPenalty(Base):
@@ -182,6 +183,8 @@ class Trick(Base):
     coeff_50: Mapped[float] = mapped_column(Float, default=1.0)
     coeff_80: Mapped[float] = mapped_column(Float, default=1.0)
     coeff_120: Mapped[float] = mapped_column(Float, default=1.0)
+    # Сколько разных лучших результатов одного trick_id может занять в зачёте.
+    variation_count: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
 
 
 class Workout(Base):
@@ -227,6 +230,10 @@ class WorkoutRegistration(Base):
     training_xp: Mapped[int] = mapped_column(Integer, default=0)
     # Флаг: именно эта тренировка подняла ученику уровень (ставится при закрытии)
     caused_level_up: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Неизменяемый снимок новой финализации (JSON). Для старых тренировок пустой.
+    final_result_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Однократно кешированный текст старого закрытого лога — без ретрокалькуляции.
+    legacy_display_text: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
 
 class TrickLog(Base):
