@@ -79,159 +79,401 @@ async def calculate_single_trick(
     return round(calculated_points, 2), max(0, calculated_xp)
 
 
+async def _xp_multiplier_for_tier(
+    skater_level: int, trick_tier: int, db_session
+) -> float:
+    """Единый множитель EXP за разницу уровня спортсмена и тира трюка."""
+    level_diff = skater_level - trick_tier
+    if level_diff > 9:
+        return 0.01
+    if level_diff > 0:
+        penalty = await db_session.scalar(
+            select(XpPenalty).where(XpPenalty.level_difference == level_diff)
+        )
+        if penalty:
+            return float(penalty.xp_multiplier)
+    return 1.0
+
+
+def _is_combo_log(log: TrickLog) -> bool:
+    """Нормализует исторический маркер '-' в обычный одиночный трюк."""
+    return bool(log.combo_id and log.combo_id != "-")
+
+
+async def calculate_workout_result(
+    trick_logs: List[TrickLog],
+    skater: User,
+    db_session,
+    level_reqs: LevelExperience | None = None,
+) -> dict:
+    """
+    Единый калькулятор тренировки.
+
+    Возвращает полный JSON-совместимый снимок: кандидаты спортивного пула,
+    кандидаты EXP, коэффициенты повторов, зачётные элементы и итоговые суммы.
+    Именно этот результат используется при закрытии тренировки и в preview.
+    """
+    logs = list(trick_logs or [])
+    if level_reqs is None:
+        level_reqs = await db_session.get(LevelExperience, skater.level)
+
+    # Фактические настройки берём из LevelExperience; fallback соответствует
+    # текущим настройкам проекта: максимум 5 записей EXP и минимум 2 категории.
+    max_logs_for_xp = max(
+        0, int(level_reqs.max_workout_logs if level_reqs else 5)
+    )
+    min_categories = max(
+        0, int(level_reqs.min_trick_categories if level_reqs else 2)
+    )
+
+    trick_ids = list({log.trick_id for log in logs})
+    tricks = (
+        await db_session.scalars(select(Trick).where(Trick.id.in_(trick_ids)))
+    ).all() if trick_ids else []
+    trick_by_id = {trick.id: trick for trick in tricks}
+
+    def variation_count(trick_id: int) -> int:
+        trick = trick_by_id.get(trick_id)
+        return max(1, int(getattr(trick, "variation_count", 1) or 1))
+
+    categories = {
+        (trick_by_id[log.trick_id].category or "others")
+        for log in logs
+        if log.trick_id in trick_by_id
+    }
+    categories_count = len(categories)
+    missing_categories = max(0, min_categories - categories_count)
+    points_penalty = missing_categories * 3.0
+    xp_category_multiplier = max(0.0, 1.0 - missing_categories * 0.1)
+
+    combo_steps: dict[str, list[TrickLog]] = {}
+    solo_logs: list[TrickLog] = []
+    for log in logs:
+        if _is_combo_log(log):
+            combo_steps.setdefault(str(log.combo_id), []).append(log)
+        else:
+            solo_logs.append(log)
+
+    for steps in combo_steps.values():
+        steps.sort(key=lambda item: (item.combo_step or 0, item.id))
+
+    # Считаем исходные показатели связок один раз. Итог очков связки хранится
+    # на последнем шаге как calculated_points + combo_bonus.
+    combos: dict[str, dict] = {}
+    for combo_id, steps in combo_steps.items():
+        last = steps[-1]
+        combo_points = round(
+            float(last.calculated_points) + float(last.combo_bonus or 0.0), 2
+        )
+        combo_tricks = [
+            trick_by_id[step.trick_id]
+            for step in steps
+            if step.trick_id in trick_by_id
+        ]
+        sum_base_xp = sum(float(trick.base_xp or 0) for trick in combo_tricks)
+        sum_base_tech = sum(
+            float(trick.base_tech_points or 0) for trick in combo_tricks
+        )
+        base_ratio = sum_base_xp / sum_base_tech if sum_base_tech else 1.0
+        avg_quantity = (
+            sum(int(step.quantity or 0) for step in steps) / len(steps)
+            if steps else 0.0
+        )
+        length_bonus = 1.0 + 0.15 * max(0, len(steps) - 1)
+        raw_combo_xp = (
+            combo_points * base_ratio * avg_quantity * 1.4 * length_bonus
+        )
+        combo_tiers = [trick.trick_tier for trick in combo_tricks]
+        avg_tier = round(sum(combo_tiers) / len(combo_tiers)) if combo_tiers else 1
+        xp_multiplier = await _xp_multiplier_for_tier(
+            skater.level, avg_tier, db_session
+        )
+        standalone_combo_xp = max(0, int(raw_combo_xp * xp_multiplier))
+        combos[combo_id] = {
+            "combo_id": combo_id,
+            "step_log_ids": [int(step.id) for step in steps],
+            "step_trick_ids": [int(step.trick_id) for step in steps],
+            "step_count": len(steps),
+            "combo_points": combo_points,
+            "standalone_xp": standalone_combo_xp,
+            "raw_xp": round(raw_combo_xp, 4),
+            "xp_multiplier": xp_multiplier,
+            "avg_trick_tier": avg_tier,
+            "sport_k": 0,
+            "sport_n": len(steps),
+            "sport_ratio": 1.0,
+            "final_points": combo_points,
+            "xp_k": 0,
+            "xp_n": len(steps),
+            "xp_ratio": 1.0,
+            "final_xp": standalone_combo_xp,
+            "sport_selected": False,
+            "xp_selected": False,
+        }
+
+    # ------------------------------------------------------------------
+    # СПОРТ: одиночные подходы и шаги всех связок делят один пул trick_id.
+    # Для каждого trick_id сохраняем только variation_count лучших результатов.
+    # ------------------------------------------------------------------
+    trick_sport_candidates: list[dict] = []
+    candidates_by_trick: dict[int, list[dict]] = {}
+    for log in logs:
+        kind = "combo_step" if _is_combo_log(log) else "single"
+        candidate = {
+            "kind": kind,
+            "log_id": int(log.id),
+            "combo_id": str(log.combo_id) if _is_combo_log(log) else None,
+            "trick_id": int(log.trick_id),
+            "points": round(float(log.calculated_points or 0.0), 2),
+            "variation_count": variation_count(log.trick_id),
+            "selected_by_variation": False,
+            "in_top8": False,
+        }
+        trick_sport_candidates.append(candidate)
+        candidates_by_trick.setdefault(log.trick_id, []).append(candidate)
+
+    selected_trick_candidates: list[dict] = []
+    for trick_id, candidates in candidates_by_trick.items():
+        candidates.sort(key=lambda item: (-item["points"], item["log_id"]))
+        keep = variation_count(trick_id)
+        for candidate in candidates[:keep]:
+            candidate["selected_by_variation"] = True
+            selected_trick_candidates.append(candidate)
+
+    # Отдельная конкуренция combo-сущностей. Шаги предыдущих связок расходуют
+    # вариации даже тогда, когда коэффициент текущей связки равен нулю.
+    combo_sport_usage: dict[int, int] = {}
+    combo_sport_candidates: list[dict] = []
+    for combo_id, combo in sorted(
+        combos.items(),
+        key=lambda item: (-item[1]["combo_points"], item[0]),
+    ):
+        steps = combo_steps[combo_id]
+        n_steps = len(steps)
+        k_exhausted = sum(
+            1
+            for step in steps
+            if combo_sport_usage.get(step.trick_id, 0) >= variation_count(step.trick_id)
+        )
+        ratio = max(0.0, (n_steps - k_exhausted) / n_steps) if n_steps else 0.0
+        final_points = round(combo["combo_points"] * ratio, 2)
+        combo["sport_k"] = k_exhausted
+        combo["sport_n"] = n_steps
+        combo["sport_ratio"] = round(ratio, 4)
+        combo["final_points"] = final_points
+        candidate = {
+            "kind": "combo",
+            "combo_id": combo_id,
+            "points": final_points,
+            "standalone_points": combo["combo_points"],
+            "k": k_exhausted,
+            "n": n_steps,
+            "ratio": round(ratio, 4),
+            "eligible": ratio > 0.0,
+            "in_top8": False,
+        }
+        combo_sport_candidates.append(candidate)
+
+        # Все шаги расходуют вариации для следующих combo, в том числе ratio=0.
+        for step in steps:
+            combo_sport_usage[step.trick_id] = (
+                combo_sport_usage.get(step.trick_id, 0) + 1
+            )
+
+    sport_pool = list(selected_trick_candidates)
+    sport_pool.extend(
+        candidate for candidate in combo_sport_candidates if candidate["eligible"]
+    )
+    sport_pool.sort(
+        key=lambda item: (
+            -item["points"],
+            item["kind"],
+            item.get("log_id", 0),
+            item.get("combo_id") or "",
+        )
+    )
+    sport_top = sport_pool[:8]
+    sport_used_log_ids = {
+        item["log_id"] for item in sport_top if item["kind"] != "combo"
+    }
+    sport_used_combo_ids = {
+        item["combo_id"] for item in sport_top if item["kind"] == "combo"
+    }
+    for candidate in trick_sport_candidates:
+        candidate["in_top8"] = candidate["log_id"] in sport_used_log_ids
+    for candidate in combo_sport_candidates:
+        candidate["in_top8"] = candidate["combo_id"] in sport_used_combo_ids
+    for combo_id, combo in combos.items():
+        combo["sport_selected"] = combo_id in sport_used_combo_ids
+
+    sport_base_points = sum(item["points"] for item in sport_top) / 8.0
+    final_sport_score = (
+        round(sport_base_points - points_penalty, 2) if logs else 0.0
+    )
+
+    # ------------------------------------------------------------------
+    # EXP: сначала отдельно штрафуем solo, затем отдельно combo.
+    # Затем оба независимых пула объединяются в общий top-N (вариант A).
+    # ------------------------------------------------------------------
+    solo_xp_candidates: list[dict] = []
+    solo_usage: dict[int, int] = {}
+    for log in sorted(
+        solo_logs,
+        key=lambda item: (-int(item.calculated_xp or 0), int(item.id)),
+    ):
+        used_before = solo_usage.get(log.trick_id, 0)
+        # variation_count первых повторов свободны; последующие получают минимум 50%.
+        k_exhausted = max(
+            0, used_before - (variation_count(log.trick_id) - 1)
+        )
+        ratio = max(0.5, (1 - k_exhausted))
+        final_xp = max(0, int(int(log.calculated_xp or 0) * ratio))
+        solo_usage[log.trick_id] = used_before + 1
+        solo_xp_candidates.append({
+            "kind": "single",
+            "log_id": int(log.id),
+            "trick_id": int(log.trick_id),
+            "standalone_xp": int(log.calculated_xp or 0),
+            "k": k_exhausted,
+            "n": 1,
+            "ratio": round(ratio, 4),
+            "final_xp": final_xp,
+            "in_top5": False,
+        })
+
+    combo_xp_usage: dict[int, int] = {}
+    combo_xp_candidates: list[dict] = []
+    for combo_id, combo in sorted(
+        combos.items(),
+        key=lambda item: (-item[1]["standalone_xp"], item[0]),
+    ):
+        steps = combo_steps[combo_id]
+        n_steps = len(steps)
+        k_exhausted = sum(
+            1
+            for step in steps
+            if combo_xp_usage.get(step.trick_id, 0) >= variation_count(step.trick_id)
+        )
+        ratio = (
+            max(0.25, (n_steps - k_exhausted) / n_steps)
+            if n_steps else 0.25
+        )
+        final_xp = max(0, int(combo["standalone_xp"] * ratio))
+        combo["xp_k"] = k_exhausted
+        combo["xp_n"] = n_steps
+        combo["xp_ratio"] = round(ratio, 4)
+        combo["final_xp"] = final_xp
+        combo_xp_candidates.append({
+            "kind": "combo",
+            "combo_id": combo_id,
+            "standalone_xp": combo["standalone_xp"],
+            "k": k_exhausted,
+            "n": n_steps,
+            "ratio": round(ratio, 4),
+            "final_xp": final_xp,
+            "in_top5": False,
+        })
+        # Как и в спортивном пуле, все шаги связки считаются использованными.
+        for step in steps:
+            combo_xp_usage[step.trick_id] = (
+                combo_xp_usage.get(step.trick_id, 0) + 1
+            )
+
+    xp_pool = solo_xp_candidates + combo_xp_candidates
+    xp_pool.sort(
+        key=lambda item: (
+            -item["final_xp"],
+            item["kind"],
+            item.get("log_id", 0),
+            item.get("combo_id") or "",
+        )
+    )
+    xp_top = xp_pool[:max_logs_for_xp]
+    xp_used_log_ids = {
+        item["log_id"] for item in xp_top if item["kind"] == "single"
+    }
+    xp_used_combo_ids = {
+        item["combo_id"] for item in xp_top if item["kind"] == "combo"
+    }
+    for candidate in solo_xp_candidates:
+        candidate["in_top5"] = candidate["log_id"] in xp_used_log_ids
+    for candidate in combo_xp_candidates:
+        candidate["in_top5"] = candidate["combo_id"] in xp_used_combo_ids
+    for combo_id, combo in combos.items():
+        combo["xp_selected"] = combo_id in xp_used_combo_ids
+
+    xp_before_category_penalty = sum(item["final_xp"] for item in xp_top)
+    final_xp = int(xp_before_category_penalty * xp_category_multiplier)
+
+    # Связанные с логами сведения для единого renderer'а.
+    log_results: dict[str, dict] = {
+        str(log.id): {
+            "trick_id": int(log.trick_id),
+            "sport_selected": False,
+            "xp_standalone": int(log.calculated_xp or 0),
+            "xp_ratio": None,
+            "xp_final": 0,
+            "xp_selected": False,
+        }
+        for log in logs
+    }
+    for candidate in trick_sport_candidates:
+        log_results[str(candidate["log_id"])]["sport_selected"] = candidate["in_top8"]
+    for candidate in solo_xp_candidates:
+        item = log_results[str(candidate["log_id"])]
+        item["xp_ratio"] = candidate["ratio"]
+        item["xp_final"] = candidate["final_xp"]
+        item["xp_selected"] = candidate["in_top5"]
+
+    combos_list = list(combos.values())
+    combo_numbers = {combo_id: i for i, combo_id in enumerate(combos.keys(), start=1)}
+    for combo in combos_list:
+        combo["number"] = combo_numbers[combo["combo_id"]]
+
+    return {
+        "version": 2,
+        "algorithm": "variation_dedup_v1",
+        "training_points": final_sport_score,
+        "training_xp": final_xp,
+        "categories": {
+            "names": sorted(categories),
+            "count": categories_count,
+            "required": min_categories,
+            "missing": missing_categories,
+            "points_penalty": round(points_penalty, 2),
+            "xp_multiplier": round(xp_category_multiplier, 4),
+        },
+        "sport": {
+            "used": len(sport_top),
+            "limit": 8,
+            "base_points": round(sport_base_points, 4),
+            "points_penalty": round(points_penalty, 2),
+            "score": final_sport_score,
+            "top": sport_top,
+            "trick_candidates": trick_sport_candidates,
+            "combo_candidates": combo_sport_candidates,
+        },
+        "xp": {
+            "used": len(xp_top),
+            "limit": max_logs_for_xp,
+            "before_category_penalty": xp_before_category_penalty,
+            "category_multiplier": round(xp_category_multiplier, 4),
+            "total": final_xp,
+            "top": xp_top,
+            "solo_candidates": solo_xp_candidates,
+            "combo_candidates": combo_xp_candidates,
+        },
+        "logs": log_results,
+        "combos": combos_list,
+    }
+
+
 async def calculate_current_workout_totals(
     trick_logs: List[TrickLog], skater: User, db_session
 ) -> Tuple[float, int]:
-    """
-    Рассчитывает промежуточные или финальные итоги тренировки для конкретного спортсмена.
-    Возвращает: (Средний спортивный балл, Суммарный игровой опыт за тренировку)
-    """
-    if not trick_logs:
-        return 0.0, 0
-
-    # Получаем требования под текущий уровень спортсмена из справочника уровней
-    level_reqs = await db_session.get(LevelExperience, skater.level)
-    min_categories = level_reqs.min_trick_categories if level_reqs else 3
-    max_logs_for_xp = level_reqs.max_workout_logs if level_reqs else 10
-
-    # Собираем все уникальные категории, которые спортсмен УЖЕ сделал на этой тренировке
-    # Для этого нам понадобятся ID трюков из логов
-    trick_ids = [log.trick_id for log in trick_logs]
-    tricks_in_workout = (
-        await db_session.scalars(select(Trick).where(Trick.id.in_(trick_ids)))
-    ).all()
-
-    trick_id_to_category = {t.id: t.category for t in tricks_in_workout}
-    unique_categories = {
-        trick_id_to_category[log.trick_id]
-        for log in trick_logs
-        if log.trick_id in trick_id_to_category
-    }
-    categories_count = len(unique_categories)
-
-    # --- Группировка логов: связки ---
-    # 1. Для СПОРТА: в топ-8 идут все выполненные элементы (одиночные трюки,
-    #    отдельные шаги связок + итоговый балл самой связки).
-    # 2. Для ОПЫТА: идут только одиночные трюки + один общий EXP за связку
-    #    (чтобы не было двойного начисления опыта за шаги комбо).
-
-    combo_steps = {}
-    for log in trick_logs:
-        if log.combo_id and log.combo_id != "-":
-            combo_steps.setdefault(log.combo_id, []).append(log)
-
-    trick_by_id = {t.id: t for t in tricks_in_workout}
-
-    # 1. Для СПОРТА: сюда идут вообще все выполненные подходы (включая шаги связок)
-    sport_results = [(log.calculated_points, log.calculated_xp) for log in trick_logs]
-
-    # 2. Для ОПЫТА: сюда идут только одиночные трюки ()
-    xp_results = [
-        (log.calculated_points, log.calculated_xp)
-        for log in trick_logs
-        if not (log.combo_id and log.combo_id != "-")
-    ]
-
-    for steps in combo_steps.values():
-        steps.sort(key=lambda l: l.combo_step or 0)
-        # Балл связки = Result последнего шага (calculate_combo_step), шаги не суммируются
-        combo_points = steps[0].calculated_points
-        for next_log in steps[1:]:
-            combo_points = calculate_combo_step(
-                combo_points, next_log.calculated_points, db_session
-            )
-        combo_points = round(combo_points, 2)
-
-        # 1. Безопасно собираем базовые очки из кэша (если трюка почему-то нет в trick_by_id, берем его чистый балл из лога)
-        sum_base_xp = 0
-        sum_base_tech = 0
-
-        for s in steps:
-            trick = trick_by_id.get(s.trick_id)
-            if trick:
-                sum_base_xp += trick.base_xp
-                sum_base_tech += trick.base_tech_points
-            else:
-                # Резервный вариант на случай, если трюк выпал из кэша запроса БД
-                # Опыт и баллы берем из самого лога как базовое соотношение
-                sum_base_xp += s.calculated_xp
-                sum_base_tech += s.calculated_points
-
-        # 2. Считаем динамическую пропорцию
-        base_ratio = sum_base_xp / sum_base_tech if sum_base_tech else 1.0
-
-        # 3. Считаем среднее количество конусов
-        avg_quantity = sum(s.quantity for s in steps) / len(steps) if steps else 0
-
-        # 4. Считаем чистый опыт связки по нашей формуле 1.4 +0.15 за каждый трюк в сязке
-        length_bonus = 1.0 + 0.15 * max(0, len(steps) - 1)
-        raw_combo_xp = combo_points * base_ratio * avg_quantity * 1.4 * length_bonus
-
-        # 5. Применяем штраф за уровень на основе СРЕДНЕГО тира всех трюков в связке
-        combo_tiers = [
-            trick_by_id[s.trick_id].trick_tier
-            for s in steps
-            if s.trick_id in trick_by_id
-        ]
-
-        xp_multiplier = 1.0
-        if combo_tiers:
-            avg_tier = round(sum(combo_tiers) / len(combo_tiers))
-            level_diff = skater.level - avg_tier
-
-            if level_diff > 9:
-                xp_multiplier = 0.01
-            elif level_diff > 0:
-                penalty = await db_session.scalar(
-                    select(XpPenalty).where(XpPenalty.level_difference == level_diff)
-                )
-                if penalty:
-                    xp_multiplier = penalty.xp_multiplier
-
-        # Округляем итоговый опыт и добавляем строго одну запись в результаты
-        combo_xp = int(raw_combo_xp * xp_multiplier)
-        sport_results.append((combo_points, combo_xp))
-        xp_results.append((combo_points, max(0, combo_xp)))
-
-    # --- 1. СПОРТИВНЫЙ РЕЖИМ (Расчет баллов) ---
-    # Сортируем результаты по убыванию набранных баллов
-    sorted_by_points = sorted(sport_results, key=lambda r: r[0], reverse=True)
-
-    # Выбираем до 8 лучших трюков/связок
-    top_8 = sorted_by_points[:8]
-    tricks_count = len(top_8)
-
-    if tricks_count > 0:
-        sum_points = sum(points for points, _ in top_8)
-
-        # База: сумма лучших 8 всегда делится на 8 (недостающие слоты дают 0)
-        avg_points = sum_points / 8.0
-
-        # Штраф 2: За нехватку разнообразия категорий (-3 балла за каждую недостающую категорию)
-        if categories_count < min_categories:
-            missing_categories = min_categories - categories_count
-            avg_points -= missing_categories * 3.0
-
-        final_sport_score = round(avg_points, 2)
-    else:
-        final_sport_score = 0.0
-
-    # --- 2. ИГРОВОЙ РЕЖИМ (Расчет опыта) ---
-    # Сортируем результаты по убыванию набранного опыта
-    sorted_by_xp = sorted(xp_results, key=lambda r: r[1], reverse=True)
-
-    # В зачет опыта идет не более max_workout_logs лучших трюков/связок
-    top_xp = sorted_by_xp[:max_logs_for_xp]
-    total_xp = sum(xp for _, xp in top_xp)
-
-    # Штраф на опыт за невыполнение нормы по категориям трюков
-    if categories_count < min_categories:
-        # Если категорий меньше нормы, режем суммарный опыт на 10% за каждую недостающую категорию
-        missing_categories = min_categories - categories_count
-        penalty_multiplier = max(0.0, 1.0 - (missing_categories * 0.1))
-        total_xp = int(total_xp * penalty_multiplier)
-
-    return final_sport_score, total_xp
+    """Совместимый интерфейс: возвращает только общие очки и EXP."""
+    result = await calculate_workout_result(trick_logs, skater, db_session)
+    return result["training_points"], result["training_xp"]
 
 
 async def check_level_up(
