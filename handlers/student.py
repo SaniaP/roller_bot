@@ -667,8 +667,7 @@ async def student_today_stats(
     """Разбивка тренировки — та же, что в журнале тренировок тренера
     (build_workout_log_text): шапка с живым пересчетом, зачет, штрафы,
     связки блоками и одиночные трюки."""
-    from handlers.coach.stats import _combo_exp_map, build_workout_log_text
-    from models import LevelExperience
+    from handlers.coach.stats import build_workout_log_text_from_result
 
     user = (
         await session.execute(
@@ -743,14 +742,10 @@ async def student_today_stats(
     }
 
     pairs = [(log, trick_map.get(log.trick_id)) for log in logs]
-    combo_exp = await _combo_exp_map(
-        [(log, t) for log, t in pairs if log.combo_id], user, session
-    )
-    level_reqs = await session.get(LevelExperience, user.level)
-
-    # Тот же текст, что тренер видит в журнале тренировок
-    text = build_workout_log_text(
-        active_workout, reg, user, pairs, level_reqs, combo_exp
+    # Активный журнал использует тот же единый калькулятор, что и финализация.
+    preview = await calculate_workout_result(logs, user, session)
+    text = build_workout_log_text_from_result(
+        active_workout, reg, user, pairs, preview
     )
     await message.answer(
         text,
