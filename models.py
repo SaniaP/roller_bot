@@ -151,8 +151,8 @@ class LevelExperience(Base):
 
     level: Mapped[int] = mapped_column(Integer, primary_key=True)
     required_xp: Mapped[int] = mapped_column(Integer)
-    max_workout_logs: Mapped[int] = mapped_column(Integer, default=10)
-    min_trick_categories: Mapped[int] = mapped_column(Integer, default=3)
+    max_workout_logs: Mapped[int] = mapped_column(Integer, default=5)
+    min_trick_categories: Mapped[int] = mapped_column(Integer, default=2)
 
 
 class XpPenalty(Base):
