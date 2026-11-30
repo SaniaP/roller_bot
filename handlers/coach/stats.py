@@ -1475,21 +1475,22 @@ async def stats_workout_details(
     ).all()
 
     # Закрытая новая тренировка отображается строго из сохранённого снимка.
-    # Старые записи лениво получают неизменяемый текстовый снимок старого формата.
-    level_reqs = await _level_reqs_at_workout(student, workout, session)
+    # Исторический кеш также читается напрямую — без калькулятора и поиска настроек уровня.
     if workout.status == STATUS_CLOSED and reg.final_result_json:
         result = json.loads(reg.final_result_json)
         text = build_workout_log_text_from_result(workout, reg, student, logs, result)
     elif workout.status == STATUS_CLOSED and reg.legacy_display_text:
         text = reg.legacy_display_text
     elif workout.status == STATUS_ACTIVE:
+        level_reqs = await _level_reqs_at_workout(student, workout, session)
         result = await calculate_workout_result(
             [log for log, _trick in logs], student, session, level_reqs
         )
         text = build_workout_log_text_from_result(workout, reg, student, logs, result)
     else:
-        # Backfill для старого закрытого лога: рассчитываем старое представление
-        # ровно один раз, не меняя сохранённые training_points/training_xp/User.xp.
+        # Backfill старой закрытой записи: одна старая отрисовка без изменения
+        # training_points/training_xp/User.xp, далее текст читается из кеша.
+        level_reqs = await _level_reqs_at_workout(student, workout, session)
         combo_exp = await _combo_exp_map(logs, student, session)
         text = build_workout_log_text(workout, reg, student, logs, level_reqs, combo_exp)
         if workout.status == STATUS_CLOSED:
