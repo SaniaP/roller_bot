@@ -1474,13 +1474,36 @@ async def stats_workout_details(
         )
     ).all()
 
-    # Требования уровня на момент тренировки, а не текущие
+    # Закрытая новая тренировка отображается строго из сохранённого снимка.
+    # Старые записи лениво получают неизменяемый текстовый снимок старого формата.
     level_reqs = await _level_reqs_at_workout(student, workout, session)
-    combo_exp = await _combo_exp_map(logs, student, session)
-    text = build_workout_log_text(workout, reg, student, logs, level_reqs, combo_exp)
+    if workout.status == STATUS_CLOSED and reg.final_result_json:
+        result = json.loads(reg.final_result_json)
+        text = build_workout_log_text_from_result(workout, reg, student, logs, result)
+    elif workout.status == STATUS_CLOSED and reg.legacy_display_text:
+        text = reg.legacy_display_text
+    elif workout.status == STATUS_ACTIVE:
+        result = await calculate_workout_result(
+            [log for log, _trick in logs], student, session, level_reqs
+        )
+        text = build_workout_log_text_from_result(workout, reg, student, logs, result)
+    else:
+        # Backfill для старого закрытого лога: рассчитываем старое представление
+        # ровно один раз, не меняя сохранённые training_points/training_xp/User.xp.
+        combo_exp = await _combo_exp_map(logs, student, session)
+        text = build_workout_log_text(workout, reg, student, logs, level_reqs, combo_exp)
+        if workout.status == STATUS_CLOSED:
+            if reg.caused_level_up:
+                text = fit_telegram_text(text + "\n🔥 Уровень повышен на этой тренировке!")
+            reg.legacy_display_text = text
+            await session.commit()
 
     # 🔥 — по флагу, зафиксированному при закрытии тренировки
-    if workout.status == STATUS_CLOSED and reg.caused_level_up:
+    if (
+        workout.status == STATUS_CLOSED
+        and reg.caused_level_up
+        and not reg.legacy_display_text
+    ):
         text = fit_telegram_text(text + "\n🔥 Уровень повышен на этой тренировке!")
 
     builder = InlineKeyboardBuilder()
