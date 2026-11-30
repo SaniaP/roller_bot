@@ -69,7 +69,55 @@ async def coach_start_workout(
     if active_workouts:
         # Продолжаем самую свежую тренировку, остальные активные закрываем
         active_workout = active_workouts[0]
+        # Старые зависшие активные тренировки закрываем по тем же правилам,
+        # чтобы они не исчезали без расчёта и начисления EXP.
         for old in active_workouts[1:]:
+            old_regs = (
+                await session.execute(
+                    select(WorkoutRegistration).where(
+                        WorkoutRegistration.workout_id == old.id
+                    )
+                )
+            ).scalars().all()
+            old_student_ids = [reg.student_id for reg in old_regs]
+            old_students = {
+                user.id: user
+                for user in (
+                    await session.scalars(
+                        select(User).where(User.id.in_(old_student_ids or [0]))
+                    )
+                ).all()
+            }
+            old_logs = (
+                await session.scalars(
+                    select(TrickLog).where(TrickLog.workout_id == old.id)
+                )
+            ).all()
+            old_logs_by_student = {}
+            for log in old_logs:
+                old_logs_by_student.setdefault(log.student_id, []).append(log)
+
+            for old_reg in old_regs:
+                old_student = old_students.get(old_reg.student_id)
+                if not old_student:
+                    continue
+                old_result = await calculate_workout_result(
+                    old_logs_by_student.get(old_student.id, []),
+                    old_student,
+                    session,
+                )
+                old_reg.training_points = old_result["training_points"]
+                old_reg.training_xp = old_result["training_xp"]
+                old_reg.final_result_json = json.dumps(
+                    old_result, ensure_ascii=False
+                )
+                old_student.xp += old_result["training_xp"]
+                old_level, old_level_up = await check_level_up(
+                    old_student.level, old_student.xp, session
+                )
+                if old_level_up:
+                    old_student.level = old_level
+                    old_reg.caused_level_up = True
             old.status = STATUS_CLOSED
         await session.commit()
 
