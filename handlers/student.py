@@ -168,7 +168,39 @@ async def solo_start_workout(
     # Продолжаем самую свежую, остальные активные закрываем
     workout = active_w[0] if active_w else None
     if len(active_w) > 1:
+        # Старые зависшие личные тренировки финализируем новым калькулятором,
+        # а не просто меняем статус, иначе теряются начисления и снимок.
         for old in active_w[1:]:
+            old_reg = await session.scalar(
+                select(WorkoutRegistration).where(
+                    WorkoutRegistration.workout_id == old.id,
+                    WorkoutRegistration.student_id == user.id,
+                )
+            )
+            old_logs = (
+                await session.scalars(
+                    select(TrickLog).where(
+                        TrickLog.workout_id == old.id,
+                        TrickLog.student_id == user.id,
+                    )
+                )
+            ).all()
+            old_result = await calculate_workout_result(
+                old_logs, user, session
+            )
+            if old_reg:
+                old_reg.training_points = old_result["training_points"]
+                old_reg.training_xp = old_result["training_xp"]
+                old_reg.final_result_json = json.dumps(
+                    old_result, ensure_ascii=False
+                )
+                user.xp += old_result["training_xp"]
+                old_level, old_level_up = await check_level_up(
+                    user.level, user.xp, session
+                )
+                if old_level_up:
+                    user.level = old_level
+                    old_reg.caused_level_up = True
             old.status = STATUS_CLOSED
         await session.commit()
 
