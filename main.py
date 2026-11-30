@@ -41,33 +41,53 @@ async def main():
         # Легкая миграция: SQLite не достраивает колонки существующих таблиц через create_all,
         # поэтому новые колонки моделей (например, trick_logs.needs_review) добавляем вручную
         import sqlite3
-        from models import TrickLog, User, WorkoutRegistration
+        from sqlalchemy import Boolean, Date, DateTime, Float, Integer, BigInteger, String, Text
+        from models import TrickLog, User, WorkoutRegistration, Trick
 
-        db_path = str(engine.url).split("///")[-1]  # sqlite+aiosqlite:///roller_school.db -> roller_school.db
+        db_path = str(engine.url).split("///")[-1]
         sync_conn = sqlite3.connect(db_path)
-        # Новые колонки зрителя (viewer_for_id, relation) в users
-        user_cols = {row[1] for row in sync_conn.execute("PRAGMA table_info(users)")}
-        if user_cols:
-            for col in {c.name for c in User.__table__.columns} - user_cols:
+
+        def sqlite_column_type(column):
+            col_type = column.type
+            if isinstance(col_type, (Text, String)):
+                return "TEXT"
+            if isinstance(col_type, (Integer, BigInteger, Boolean)):
+                return "INTEGER"
+            if isinstance(col_type, Float):
+                return "REAL"
+            if isinstance(col_type, (Date, DateTime)):
+                return "TEXT"
+            return "TEXT"
+
+        def add_missing_columns(table_name, model):
+            existing = {
+                row[1] for row in sync_conn.execute(f"PRAGMA table_info({table_name})")
+            }
+            if not existing:
+                return
+            for column in model.__table__.columns:
+                if column.name in existing:
+                    continue
+                sql_type = sqlite_column_type(column)
+                default_sql = ""
+                if table_name == "tricks" and column.name == "variation_count":
+                    default_sql = " DEFAULT 1"
+                elif column.nullable and sql_type != "TEXT":
+                    default_sql = " DEFAULT NULL"
+                elif table_name == "trick_logs":
+                    default_sql = " DEFAULT 0"
+                elif table_name == "workout_registrations" and column.name == "caused_level_up":
+                    default_sql = " DEFAULT 0"
                 sync_conn.execute(
-                    f"ALTER TABLE users ADD COLUMN {col} INTEGER DEFAULT NULL"
+                    f"ALTER TABLE {table_name} ADD COLUMN {column.name} {sql_type}{default_sql}"
                 )
-                print(f"   ➕ Добавлена колонка users.{col}")
-        existing_cols = {row[1] for row in sync_conn.execute("PRAGMA table_info(trick_logs)")}
-        if existing_cols:
-            model_cols = {c.name for c in TrickLog.__table__.columns}
-            for col in model_cols - existing_cols:
-                col_type = "INTEGER" if col == "needs_review" else "REAL"
-                sync_conn.execute(f"ALTER TABLE trick_logs ADD COLUMN {col} {col_type} DEFAULT 0")
-                print(f"   ➕ Добавлена колонка trick_logs.{col}")
-        # Новая колонка caused_level_up в workout_registrations (флаг lvl up этой тренировкой)
-        reg_cols = {row[1] for row in sync_conn.execute("PRAGMA table_info(workout_registrations)")}
-        if reg_cols:
-            for col in {c.name for c in WorkoutRegistration.__table__.columns} - reg_cols:
-                sync_conn.execute(
-                    f"ALTER TABLE workout_registrations ADD COLUMN {col} INTEGER DEFAULT 0"
-                )
-                print(f"   ➕ Добавлена колонка workout_registrations.{col}")
+                print(f"   ➕ Добавлена колонка {table_name}.{column.name}")
+
+        add_missing_columns("users", User)
+        add_missing_columns("trick_logs", TrickLog)
+        add_missing_columns("workout_registrations", WorkoutRegistration)
+        add_missing_columns("tricks", Trick)
+
         sync_conn.commit()
         sync_conn.close()
     print("✅ Структура базы данных успешно синхронизирована!")
