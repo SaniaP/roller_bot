@@ -1,5 +1,6 @@
 ﻿"""Логика тренировки: старт/продолжение, добавление спортсменов, карточка, финализация..."""
 
+import json
 from aiogram import Router, F
 from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
@@ -22,7 +23,7 @@ from keyboards.coach_kb import (
     get_active_workout_kb,
     WorkoutAction,
 )
-from calculator import calculate_current_workout_totals, check_level_up
+from calculator import calculate_workout_result, check_level_up
 from handlers.coach.helpers import (
     get_coach_menu_for,
     get_coach_menu_for_tg,
@@ -209,6 +210,9 @@ async def process_finish_workout(
     if not workout:
         await callback.answer("Ошибка: Тренировка не найдена", show_alert=True)
         return
+    if workout.status == STATUS_CLOSED:
+        await callback.answer("Эта тренировка уже завершена.", show_alert=True)
+        return
 
     # 1. Извлекаем все регистрации на эту тренировку
     registrations = (
@@ -279,14 +283,15 @@ async def process_finish_workout(
             registrations.remove(reg)
             continue
 
-        # Считаем финальные итоги через калькулятор
-        final_sport_score, final_xp_gain = await calculate_current_workout_totals(
-            student_logs, student, session
-        )
+        # Единственный финальный расчёт. Полная детализация сохраняется как снимок.
+        final_result = await calculate_workout_result(student_logs, student, session)
+        final_sport_score = final_result["training_points"]
+        final_xp_gain = final_result["training_xp"]
 
-        # Обновляем регистрационную запись тренировки
+        # Сохраняем итог и точные решения калькулятора для будущего /stats.
         reg.training_points = final_sport_score
         reg.training_xp = final_xp_gain
+        reg.final_result_json = json.dumps(final_result, ensure_ascii=False)
 
         # Начисляем опыт спортсмену глобально
         student.xp += final_xp_gain
