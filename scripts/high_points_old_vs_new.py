@@ -8,7 +8,7 @@ import asyncio
 
 from sqlalchemy import select
 
-from calculator import calculate_current_workout_totals, calculate_workout_result
+from calculator import calculate_workout_result
 from database import async_session
 from models import (
     STATUS_CLOSED,
@@ -53,8 +53,9 @@ async def main():
                 )
             ).all()
 
-            new_points, new_xp = await calculate_current_workout_totals(logs, student, session)
             result = await calculate_workout_result(logs, student, session)
+            new_points = result["training_points"]
+            new_xp = result["training_xp"]
 
             # Диагностика только читает архивные логи и считает preview в памяти.
             # training_points, training_xp, final_result_json и User.xp не изменяются.
