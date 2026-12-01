@@ -99,6 +99,27 @@ def _is_combo_log(log: TrickLog) -> bool:
     """Нормализует исторический маркер '-' в обычный одиночный трюк."""
     return bool(log.combo_id and log.combo_id != "-")
 
+# Параметры бонусов за плотность спортивного пула.
+# Плотность 70% — нижняя граница без бонуса, 90% — граница максимального бонуса.
+DENSITY_BONUS_START_RATIO = 0.70
+DENSITY_BONUS_FULL_RATIO = 0.90
+TOP8_DENSITY_MAX_BONUS = 0.03
+TAIL_DENSITY_MAX_BONUS_PER_CANDIDATE = 0.005
+TAIL_DENSITY_MAX_CANDIDATES = 4
+
+
+def _density_bonus_rate(ratio: float | None, max_bonus_rate: float) -> float:
+    """Возвращает плавный бонус (доля от базы) по относительной плотности.
+
+    Ниже 70% бонус равен нулю; от 70% до 90% растет линейно;
+    на 90% и выше достигает заданного максимума.
+    """
+    if ratio is None or max_bonus_rate <= 0:
+        return 0.0
+    span = DENSITY_BONUS_FULL_RATIO - DENSITY_BONUS_START_RATIO
+    progress = (float(ratio) - DENSITY_BONUS_START_RATIO) / span
+    return max(0.0, min(1.0, progress)) * max_bonus_rate
+
 
 async def calculate_workout_result(
     trick_logs: List[TrickLog],
@@ -299,7 +320,13 @@ async def calculate_workout_result(
             item.get("combo_id") or "",
         )
     )
+    # Фиксируем единый ранг всего спортивного пула. TOP-8 остается основным
+    # зачетом, а места №9–12 используются только для бонуса за плотность хвоста.
+    for rank, candidate in enumerate(sport_pool, start=1):
+        candidate["rank"] = rank
+
     sport_top = sport_pool[:8]
+    sport_tail = sport_pool[8 : 8 + TAIL_DENSITY_MAX_CANDIDATES]
     sport_used_log_ids = {
         item["log_id"] for item in sport_top if item["kind"] != "combo"
     }
@@ -314,9 +341,109 @@ async def calculate_workout_result(
         combo["sport_selected"] = combo_id in sport_used_combo_ids
 
     sport_base_points = sum(item["points"] for item in sport_top) / 8.0
-    final_sport_score = (
-        round(sport_base_points - points_penalty, 2) if logs else 0.0
+
+    # ------------------------------------------------------------------
+    # БОНУС ЗА ПЛОТНОСТЬ TOP-8 (максимум 3%).
+    # Сравниваем среднее нижней половины зачета (места №5–8) со средним
+    # верхней половины (места №1–4). Это мотивирует подтягивать именно
+    # нижние позиции TOP-8, не уменьшая очки ни одного отдельного трюка.
+    #
+    # 70% — порог начала бонуса, 90% — максимум 3%. Между ними бонус
+    # растет линейно. Бонус считается от исходного среднего TOP-8.
+    # ------------------------------------------------------------------
+    top8_upper_avg: float | None = None
+    top8_lower_avg: float | None = None
+    top8_density_ratio: float | None = None
+    top8_density_bonus_rate = 0.0
+
+    if len(sport_top) == 8:
+        top8_upper_avg = sum(item["points"] for item in sport_top[:4]) / 4.0
+        top8_lower_avg = sum(item["points"] for item in sport_top[4:8]) / 4.0
+        if top8_upper_avg > 0:
+            top8_density_ratio = top8_lower_avg / top8_upper_avg
+            top8_density_bonus_rate = _density_bonus_rate(
+                top8_density_ratio, TOP8_DENSITY_MAX_BONUS
+            )
+
+    top8_density_bonus_points = sport_base_points * top8_density_bonus_rate
+
+    # ------------------------------------------------------------------
+    # БОНУС ЗА ПЛОТНОСТЬ ХВОСТА TOP-12 (максимум 2% суммарно).
+    # База сравнения — среднее мест №5–8, а НЕ только восьмое место.
+    # Поэтому слабые записи №9–12 не получают бонус лишь потому, что №8
+    # оказался слабым. Каждый кандидат №9–12 сравнивается с этой базой:
+    # 70% и ниже — 0%; 90% и выше — 0.5%; между ними — линейно.
+    # Каждый из максимум четырех кандидатов может дать до 0.5%, итого
+    # максимум 2%. Хвост не влияет на TOP-8 и не меняет очки кандидатов.
+    # ------------------------------------------------------------------
+    tail_baseline_avg = top8_lower_avg
+    tail_bonus_candidates: list[dict] = []
+    tail_density_bonus_rate = 0.0
+
+    if tail_baseline_avg is not None and tail_baseline_avg > 0:
+        for candidate in sport_tail:
+            tail_ratio = candidate["points"] / tail_baseline_avg
+            candidate_bonus_rate = _density_bonus_rate(
+                tail_ratio, TAIL_DENSITY_MAX_BONUS_PER_CANDIDATE
+            )
+            candidate_bonus_points = sport_base_points * candidate_bonus_rate
+            tail_density_bonus_rate += candidate_bonus_rate
+            tail_bonus_candidates.append({
+                "rank": int(candidate["rank"]),
+                "kind": candidate["kind"],
+                "log_id": candidate.get("log_id"),
+                "combo_id": candidate.get("combo_id"),
+                "trick_id": candidate.get("trick_id"),
+                "points": round(float(candidate["points"]), 4),
+                "baseline_avg": round(tail_baseline_avg, 4),
+                "ratio": round(tail_ratio, 6),
+                "bonus_rate": round(candidate_bonus_rate, 8),
+                "bonus_points": round(candidate_bonus_points, 4),
+            })
+
+    # Защитный cap: №9–12 вместе не могут дать больше 2%.
+    tail_density_bonus_rate = min(0.02, tail_density_bonus_rate)
+    tail_density_bonus_points = sport_base_points * tail_density_bonus_rate
+
+    # Бонусы прибавляются к исходному среднему TOP-8. Штраф за недобор
+    # категорий применяется после этого как и прежде; его величина/правило
+    # не меняются. EXP и все формулы связок здесь не затрагиваются.
+    total_density_bonus_points = (
+        top8_density_bonus_points + tail_density_bonus_points
     )
+    sport_score_before_category_penalty = (
+        sport_base_points + total_density_bonus_points
+    )
+    final_sport_score = (
+        round(sport_score_before_category_penalty - points_penalty, 2)
+        if logs else 0.0
+    )
+
+    density_bonus = {
+        "top8": {
+            "upper_avg": round(top8_upper_avg, 4) if top8_upper_avg is not None else None,
+            "lower_avg": round(top8_lower_avg, 4) if top8_lower_avg is not None else None,
+            "ratio": round(top8_density_ratio, 6) if top8_density_ratio is not None else None,
+            "bonus_rate": round(top8_density_bonus_rate, 8),
+            "bonus_percent": round(top8_density_bonus_rate * 100, 4),
+            "bonus_points": round(top8_density_bonus_points, 4),
+            "max_bonus_rate": TOP8_DENSITY_MAX_BONUS,
+        },
+        "tail": {
+            "baseline_avg": round(tail_baseline_avg, 4) if tail_baseline_avg is not None else None,
+            "candidates": tail_bonus_candidates,
+            "candidate_count": len(tail_bonus_candidates),
+            "bonus_rate": round(tail_density_bonus_rate, 8),
+            "bonus_percent": round(tail_density_bonus_rate * 100, 4),
+            "bonus_points": round(tail_density_bonus_points, 4),
+            "max_bonus_rate": 0.02,
+            "max_candidate_bonus_rate": TAIL_DENSITY_MAX_BONUS_PER_CANDIDATE,
+        },
+        "total_bonus_rate": round(
+            top8_density_bonus_rate + tail_density_bonus_rate, 8
+        ),
+        "total_bonus_points": round(total_density_bonus_points, 4),
+    }
 
     # ------------------------------------------------------------------
     # EXP: сначала отдельно штрафуем solo, затем отдельно combo.
@@ -438,8 +565,8 @@ async def calculate_workout_result(
         combo["number"] = combo_numbers[combo["combo_id"]]
 
     return {
-        "version": 2,
-        "algorithm": "variation_dedup_v1",
+        "version": 3,
+        "algorithm": "variation_dedup_density_bonus_v1",
         "training_points": final_sport_score,
         "training_xp": final_xp,
         "categories": {
@@ -456,7 +583,10 @@ async def calculate_workout_result(
             "base_points": round(sport_base_points, 4),
             "points_penalty": round(points_penalty, 2),
             "score": final_sport_score,
+            "score_before_category_penalty": round(sport_score_before_category_penalty, 4),
+            "density_bonus": density_bonus,
             "top": sport_top,
+            "tail": sport_tail,
             "trick_candidates": trick_sport_candidates,
             "combo_candidates": combo_sport_candidates,
         },
