@@ -56,10 +56,77 @@ async def main():
             new_points, new_xp = await calculate_current_workout_totals(logs, student, session)
             result = await calculate_workout_result(logs, student, session)
 
+            # Диагностика только читает архивные логи и считает preview в памяти.
+            # training_points, training_xp, final_result_json и User.xp не изменяются.
+            trick_by_id = {
+                trick.id: trick
+                for trick in (
+                    await session.scalars(
+                        select(Trick).where(Trick.id.in_([log.trick_id for log in logs] or [0]))
+                    )
+                ).all()
+            }
+            logs_by_id = {int(log.id): log for log in logs}
+            combo_steps_by_id = {}
+            for log in logs:
+                if log.combo_id and log.combo_id != "-":
+                    combo_steps_by_id.setdefault(str(log.combo_id), []).append(log)
+
             out.append("=" * 80)
             out.append(f"Тренировка №{wid} | {workout.date.strftime('%d.%m.%Y') if workout.date else '-'} | спортсмен: {student.full_name} (id={sid}, ур.{student.level})")
             out.append(f"СТАРАЯ: очки={reg.training_points:.2f}, xp=+{reg.training_xp}")
             out.append(f"НОВАЯ:  очки={new_points:.2f}, xp=+{new_xp}  (разница очков: {new_points - reg.training_points:+.2f})")
+
+            # Показываем фактический спортивный пул по местам 1–12:
+            # первые восемь — основной зачет, следующие четыре — только хвостовой бонус.
+            ranked_candidates = result["sport"]["top"] + result["sport"].get("tail", [])
+            out.append("  СПОРТИВНЫЙ ПУЛ (TOP-12):")
+            for candidate in ranked_candidates:
+                if candidate["kind"] == "combo":
+                    steps = sorted(
+                        combo_steps_by_id.get(str(candidate["combo_id"]), []),
+                        key=lambda item: (item.combo_step or 0, item.id),
+                    )
+                    label = "СВЯЗКА: " + " → ".join(
+                        trick_by_id[step.trick_id].name
+                        if step.trick_id in trick_by_id else f"Трюк #{step.trick_id}"
+                        for step in steps
+                    )
+                else:
+                    log = logs_by_id.get(candidate.get("log_id"))
+                    trick = trick_by_id.get(log.trick_id) if log else None
+                    label = trick.name if trick else f"log#{candidate.get('log_id')}"
+                    if candidate["kind"] == "combo_step":
+                        label = "шаг связки: " + label
+                mark = "ЗАЧЕТ" if int(candidate["rank"]) <= 8 else "ХВОСТ"
+                out.append(
+                    f"    №{candidate['rank']:>2} [{mark}] "
+                    f"{candidate['points']:.2f} — {label}"
+                )
+
+            density = result["sport"].get("density_bonus", {})
+            top8 = density.get("top8", {})
+            if top8.get("ratio") is not None:
+                out.append(
+                    f"  ПЛОТНОСТЬ TOP-8: верхняя половина={top8['upper_avg']:.2f}, "
+                    f"нижняя половина={top8['lower_avg']:.2f}, "
+                    f"плотность={top8['ratio'] * 100:.2f}%, "
+                    f"бонус=+{top8['bonus_percent']:.2f}% "
+                    f"(+{top8['bonus_points']:.2f} очк.)"
+                )
+            tail = density.get("tail", {})
+            if tail.get("candidates"):
+                for item in tail["candidates"]:
+                    out.append(
+                        f"  ХВОСТ №{item['rank']}: {item['points']:.2f} / "
+                        f"база {item['baseline_avg']:.2f} = {item['ratio'] * 100:.2f}%, "
+                        f"бонус=+{item['bonus_rate'] * 100:.2f}% "
+                        f"(+{item['bonus_points']:.2f} очк.)"
+                    )
+                out.append(
+                    f"  ИТОГО БОНУС ХВОСТА: +{tail['bonus_percent']:.2f}% "
+                    f"(+{tail['bonus_points']:.2f} очк.)"
+                )
 
             logs_sorted = sorted(logs, key=lambda l: (l.combo_id or "", l.combo_step or 0, l.id))
             for log in logs_sorted:
