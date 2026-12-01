@@ -144,9 +144,11 @@ async def main():
             out.append("")
 
     text = "\n".join(out)
-    with open("result1.txt", "w", encoding="utf-8") as f:
+    # Отдельный файл не перезаписывает существующие диагностические отчеты.
+    report_path = "density_preview_report.txt"
+    with open(report_path, "w", encoding="utf-8") as f:
         f.write(text)
-    print("written", len(text))
+    print(f"Отчет сохранен: {report_path} ({len(text)} символов)")
 
 
 if __name__ == "__main__":
