@@ -867,6 +867,31 @@ def build_workout_log_text_from_result(
         f"{'✅' if categories['count'] >= categories['required'] else '⚠️'}"
     )
 
+    # В новых снимках показываем бонусы отдельными строками. Старые JSON-снимки
+    # и legacy_display_text не содержат этих полей и визуально не изменяются.
+    density = sport.get("density_bonus") or {}
+    top8_density = density.get("top8") or {}
+    if top8_density.get("ratio") is not None:
+        parts.append(
+            f"📊 Плотность TOP-8: {top8_density['ratio'] * 100:.1f}% "
+            f"→ +{top8_density.get('bonus_percent', 0.0):.2f}% "
+            f"(+{top8_density.get('bonus_points', 0.0):.2f} очк.)"
+        )
+
+    tail_density = density.get("tail") or {}
+    tail_candidates = tail_density.get("candidates") or []
+    if tail_candidates:
+        tail_details = ", ".join(
+            f"№{item['rank']}: {item['ratio'] * 100:.1f}% "
+            f"(+{item['bonus_rate'] * 100:.2f}%)"
+            for item in tail_candidates
+        )
+        parts.append(
+            f"📈 Хвост №9–12: {tail_details} — "
+            f"+{tail_density.get('bonus_percent', 0.0):.2f}% "
+            f"(+{tail_density.get('bonus_points', 0.0):.2f} очк.)"
+        )
+
     missing = categories["missing"]
     if missing:
         parts.append("⚠️ Штрафы:")

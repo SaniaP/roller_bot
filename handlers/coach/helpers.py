@@ -319,6 +319,24 @@ async def show_skater_card_or_main_list(
         f"{_chk(categories['count'], categories['required'])}"
     )
 
+    density = sport.get("density_bonus") or {}
+    top8_density = density.get("top8") or {}
+    if top8_density.get("ratio") is not None:
+        lines.append(
+            f"📊 Плотность TOP-8: {top8_density['ratio'] * 100:.1f}% "
+            f"→ +{top8_density.get('bonus_percent', 0.0):.2f}%"
+        )
+    tail_density = density.get("tail") or {}
+    if tail_density.get("candidates"):
+        tail_details = ", ".join(
+            f"№{item['rank']}: {item['ratio'] * 100:.1f}%"
+            for item in tail_density["candidates"]
+        )
+        lines.append(
+            f"📈 Хвост №9–12: {tail_details} "
+            f"→ +{tail_density.get('bonus_percent', 0.0):.2f}%"
+        )
+
     card_text = "\n".join(lines)
 
     try:
