@@ -26,7 +26,7 @@ from database import async_session
 # ============================================
 # КОНФИГУРАЦИЯ
 # ============================================
-USER_IDS_TO_DELETE = [7811]
+USER_IDS_TO_DELETE = [87,65]
 
 
 async def delete_users_cascade():
