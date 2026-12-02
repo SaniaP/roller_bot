@@ -31,7 +31,7 @@ FLOAT_FIELDS = {
     "coeff_80",
     "coeff_120",
 }
-INT_FIELDS = {"trick_tier", "base_xp", "base_quantity"}
+INT_FIELDS = {"trick_tier", "base_xp", "base_quantity", "variation_count"}
 
 
 def parse_row(row: dict) -> dict:
