@@ -456,11 +456,11 @@ async def calculate_workout_result(
         key=lambda item: (-int(item.calculated_xp or 0), int(item.id)),
     ):
         used_before = solo_usage.get(log.trick_id, 0)
-        # variation_count первых повторов свободны; последующие получают минимум 50%.
+        # variation_count первых повторов свободны; последующие получают 0% EXP.
         k_exhausted = max(
             0, used_before - (variation_count(log.trick_id) - 1)
         )
-        ratio = max(0.5, (1 - k_exhausted))
+        ratio = max(0.0, (1 - k_exhausted))
         final_xp = max(0, int(int(log.calculated_xp or 0) * ratio))
         solo_usage[log.trick_id] = used_before + 1
         solo_xp_candidates.append({
@@ -540,6 +540,14 @@ async def calculate_workout_result(
     final_xp = int(xp_before_category_penalty * xp_category_multiplier)
 
     # Связанные с логами сведения для единого renderer'а.
+    # Множитель tier-капа (XpPenalty) считаем на момент расчета, чтобы renderer
+    # мог отличить штраф за повторение (xp_ratio) от ограничения по tier.
+    tier_multipliers: dict[int, float] = {}
+    for trick_id, trick in trick_by_id.items():
+        tier_multipliers[trick_id] = await _xp_multiplier_for_tier(
+            skater.level, trick.trick_tier, db_session
+        )
+
     log_results: dict[str, dict] = {
         str(log.id): {
             "trick_id": int(log.trick_id),
@@ -548,6 +556,7 @@ async def calculate_workout_result(
             "xp_ratio": None,
             "xp_final": 0,
             "xp_selected": False,
+            "xp_tier_multiplier": tier_multipliers.get(int(log.trick_id), 1.0),
         }
         for log in logs
     }

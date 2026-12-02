@@ -254,9 +254,7 @@ async def show_skater_card_or_main_list(
     pairs = [(log, tricks.get(log.trick_id)) for log in logs]
     result = await calculate_workout_result(logs, student, session)
     log_results = result.get("logs", {})
-    combo_results = {
-        item["combo_id"]: item for item in result.get("combos", [])
-    }
+    combo_results = {item["combo_id"]: item for item in result.get("combos", [])}
 
     combos: dict[str, list[tuple]] = {}
     singles: list[tuple] = []
@@ -272,15 +270,24 @@ async def show_skater_card_or_main_list(
             steps.sort(key=lambda p: (p[0].combo_step or 0, p[0].id))
             names = " → ".join(t.name if t else "?" for _log, t in steps)
             combo = combo_results.get(cid, {})
-            marks = (
-                (" 🏅" if combo.get("sport_selected") else "")
-                + ("✨" if combo.get("xp_selected") else "")
+            marks = (" 🏅" if combo.get("sport_selected") else "") + (
+                "✨" if combo.get("xp_selected") else ""
             )
             combo_points = float(combo.get("final_points", 0.0))
             combo_xp = int(combo.get("final_xp", 0))
+            sport_ratio = float(combo.get("sport_ratio", 1.0))
+            xp_ratio = float(combo.get("xp_ratio", 1.0))
+            notes_set: list[str] = []
+            if sport_ratio < 1.0:
+                notes_set.append(f"-{round((1.0 - sport_ratio) * 100)}% 🔁")
+            if xp_ratio < 1.0:
+                xp_note = f"-{round((1.0 - xp_ratio) * 100)}% 🔁"
+                if xp_note not in notes_set:
+                    notes_set.append(xp_note)
+            note_text = f" ({' '.join(notes_set)})" if notes_set else ""
             lines.append(
                 f"🧩 Связка: {names} — {combo_points:.1f} очков, "
-                f"+{combo_xp} EXP{marks}"
+                f"+{combo_xp} EXP{note_text}{marks}"
             )
 
     if singles:
@@ -288,11 +295,17 @@ async def show_skater_card_or_main_list(
         for log, trick in singles:
             name = trick.name if trick else "Трюк"
             details = log_results.get(str(log.id), {})
-            marks = (
-                (" 🏅" if details.get("sport_selected") else "")
-                + ("✨" if details.get("xp_selected") else "")
+            marks = (" 🏅" if details.get("sport_selected") else "") + (
+                "✨" if details.get("xp_selected") else ""
             )
             xp_value = int(details.get("xp_final", log.calculated_xp or 0))
+            ratio = details.get("xp_ratio")
+            tier_mult = details.get("xp_tier_multiplier")
+            # 🔁 — повторение (xp_ratio), ⚠️ — ограничение опыта по tier
+            if ratio is not None and float(ratio) < 1.0:
+                name += " 🔁"
+            elif tier_mult is not None and float(tier_mult) < 1.0:
+                name += " ⚠️"
             lines.append(f"• {name}{marks}")
             lines.append(
                 f"{log.quantity} кон. ({log.cone_line}) — "
@@ -320,22 +333,16 @@ async def show_skater_card_or_main_list(
     )
 
     density = sport.get("density_bonus") or {}
-    top8_density = density.get("top8") or {}
-    if top8_density.get("ratio") is not None:
-        lines.append(
-            f"📊 Плотность TOP-8: {top8_density['ratio'] * 100:.1f}% "
-            f"→ +{top8_density.get('bonus_percent', 0.0):.2f}%"
-        )
-    tail_density = density.get("tail") or {}
-    if tail_density.get("candidates"):
-        tail_details = ", ".join(
-            f"№{item['rank']}: {item['ratio'] * 100:.1f}%"
-            for item in tail_density["candidates"]
-        )
-        lines.append(
-            f"📈 Хвост №9–12: {tail_details} "
-            f"→ +{tail_density.get('bonus_percent', 0.0):.2f}%"
-        )
+    top8_bonus = float((density.get("top8") or {}).get("bonus_points") or 0.0)
+    tail_bonus = float((density.get("tail") or {}).get("bonus_points") or 0.0)
+    bonus_parts = []
+    if top8_bonus > 0:
+        bonus_parts.append(f"+{top8_bonus:.2f} за плотность")
+    if tail_bonus > 0:
+        bonus_parts.append(f"+{tail_bonus:.2f} за глубину")
+    if bonus_parts:
+        lines.append("Детализация очков:")
+        lines.append(", ".join(bonus_parts))
 
     card_text = "\n".join(lines)
 

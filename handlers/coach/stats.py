@@ -867,31 +867,6 @@ def build_workout_log_text_from_result(
         f"{'✅' if categories['count'] >= categories['required'] else '⚠️'}"
     )
 
-    # В новых снимках показываем бонусы отдельными строками. Старые JSON-снимки
-    # и legacy_display_text не содержат этих полей и визуально не изменяются.
-    density = sport.get("density_bonus") or {}
-    top8_density = density.get("top8") or {}
-    if top8_density.get("ratio") is not None:
-        parts.append(
-            f"📊 Плотность TOP-8: {top8_density['ratio'] * 100:.1f}% "
-            f"→ +{top8_density.get('bonus_percent', 0.0):.2f}% "
-            f"(+{top8_density.get('bonus_points', 0.0):.2f} очк.)"
-        )
-
-    tail_density = density.get("tail") or {}
-    tail_candidates = tail_density.get("candidates") or []
-    if tail_candidates:
-        tail_details = ", ".join(
-            f"№{item['rank']}: {item['ratio'] * 100:.1f}% "
-            f"(+{item['bonus_rate'] * 100:.2f}%)"
-            for item in tail_candidates
-        )
-        parts.append(
-            f"📈 Хвост №9–12: {tail_details} — "
-            f"+{tail_density.get('bonus_percent', 0.0):.2f}% "
-            f"(+{tail_density.get('bonus_points', 0.0):.2f} очк.)"
-        )
-
     missing = categories["missing"]
     if missing:
         parts.append("⚠️ Штрафы:")
@@ -923,23 +898,20 @@ def build_workout_log_text_from_result(
             (" 🏅" if combo.get("sport_selected") else "")
             + ("✨" if combo.get("xp_selected") else "")
         )
-        points_text = f"{float(combo.get('final_points', 0.0)):.2f}"
+        # Пометка о снижении — один раз в конце строки, после EXP.
+        # Если очки и опыт снижены одинаково, пометка не дублируется.
+        notes_set: list[str] = []
         if sport_ratio < 1.0:
-            points_text += (
-                f" (исходно {float(combo.get('combo_points', 0.0)):.2f}"
-                f" ×{sport_ratio:.2f}; K/N={combo.get('sport_k', 0)}/"
-                f"{combo.get('sport_n', len(steps))})"
-            )
-        xp_text = f"+{int(combo.get('final_xp', 0))} EXP"
+            notes_set.append(f"-{round((1.0 - sport_ratio) * 100)}% 🔁")
         if xp_ratio < 1.0:
-            xp_text += (
-                f" (исходно {int(combo.get('standalone_xp', 0))}"
-                f" ×{xp_ratio:.2f}; K/N={combo.get('xp_k', 0)}/"
-                f"{combo.get('xp_n', len(steps))})"
-            )
+            xp_note = f"-{round((1.0 - xp_ratio) * 100)}% 🔁"
+            if xp_note not in notes_set:
+                notes_set.append(xp_note)
+        note_text = f" ({' '.join(notes_set)})" if notes_set else ""
         parts.append(
-            f"\n🧩 <b>Связка №{num}</b> — {points_text} очк. | "
-            f"{xp_text}{combo_mark}"
+            f"\n🧩 <b>Связка №{num}</b> — "
+            f"{float(combo.get('final_points', 0.0)):.2f} очк. | "
+            f"+{int(combo.get('final_xp', 0))} EXP{note_text}{combo_mark}"
         )
         for i, (log, trick) in enumerate(steps, start=1):
             details = log_results.get(str(log.id), {})
@@ -966,17 +938,45 @@ def build_workout_log_text_from_result(
             original_xp = int(details.get("xp_standalone", log.calculated_xp or 0))
             final_xp = int(details.get("xp_final", original_xp))
             ratio = details.get("xp_ratio")
-            xp_note = f"+{final_xp} EXP"
+            # Публично показываем только понятную причину снижения:
+            # 🔁 — повторение трюка (xp_ratio), ⚠️ — ограничение по tier.
+            # Старые снимки не содержат xp_tier_multiplier — определяем по
+            # разнице standalone/final при отсутствии xp_ratio.
+            xp_penalty_mark = ""
             if ratio is not None and float(ratio) < 1.0:
-                xp_note += f" (исходно {original_xp}, ×{float(ratio):.2f})"
-            parts.append(f"• {name}{marks}")
+                xp_penalty_mark = " 🔁"
+            else:
+                tier_mult = details.get("xp_tier_multiplier")
+                if tier_mult is not None:
+                    if float(tier_mult) < 1.0:
+                        xp_penalty_mark = " ⚠️"
+                elif original_xp > final_xp:
+                    xp_penalty_mark = " ⚠️"
+            parts.append(f"• {name}{xp_penalty_mark}{marks}")
             parts.append(
                 f"{log.quantity} кон. ({log.cone_line})"
                 f"{_mult_note(log.execution_multiplier)} — "
-                f"{float(log.calculated_points):.1f} очк. | {xp_note}"
+                f"{float(log.calculated_points):.1f} очк. | +{final_xp} EXP"
             )
 
     parts.append("\n🏅 — в зачет очков | ✨ — в зачет опыта")
+
+    # Детализация начисленных бонусов плотности — только если они реально
+    # были начислены. Технические детали (проценты плотности, кандидаты
+    # хвоста) в публичном сообщении не раскрываются.
+    density = sport.get("density_bonus") or {}
+    top8_bonus = float((density.get("top8") or {}).get("bonus_points") or 0.0)
+    tail_bonus = float((density.get("tail") or {}).get("bonus_points") or 0.0)
+    # плотность = TOP-8, глубина = хвост №9–12. Показываем только
+    # реально начисленные компоненты.
+    bonus_parts = []
+    if top8_bonus > 0:
+        bonus_parts.append(f"+{top8_bonus:.2f} за плотность")
+    if tail_bonus > 0:
+        bonus_parts.append(f"+{tail_bonus:.2f} за глубину")
+    if bonus_parts:
+        parts.append("\nДетализация очков:")
+        parts.append(", ".join(bonus_parts))
     return fit_telegram_text("\n".join(parts))
 
 
