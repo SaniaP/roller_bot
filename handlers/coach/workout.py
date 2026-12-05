@@ -31,7 +31,7 @@ from handlers.coach.helpers import (
     new_workout_now,
     show_skater_card_or_main_list,
 )
-from keyboards.skater_kb import get_student_main_menu
+from keyboards.skater_kb import get_student_main_menu, student_menu_for
 
 router = Router()
 
@@ -389,7 +389,8 @@ async def process_finish_workout(
                 student.telegram_id,
                 "🏁 Тренировка завершена тренером.\n"
                 f"Ваш итог: {reg.training_points} очков, +{reg.training_xp} EXP.",
-                reply_markup=get_student_main_menu(),
+                # Тренер-спортсмен получает СВОЁ меню, обычный студент — студенческое
+                reply_markup=student_menu_for(student),
             )
         except Exception:
             # Ученик мог заблокировать бота — не прерываем закрытие тренировки

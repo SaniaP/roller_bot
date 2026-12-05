@@ -16,7 +16,7 @@ from config import CHIEF_COACH_ID
 # Импортируем клавиатуры
 from keyboards import get_coach_main_menu_sync
 from keyboards.coach_kb import get_approve_user_kb
-from keyboards.skater_kb import get_student_main_menu
+from keyboards.skater_kb import get_student_main_menu, student_menu_for
 from keyboards.common_kb import get_help_kb, get_rules_kb, CALLBACK_RULES_BACK
 from states.workout_states import StudentWorkoutStates, CoachWorkoutStates
 from states.skater_states import (
@@ -305,7 +305,7 @@ async def guest_register_request(message: Message, session: AsyncSession):
         else:
             await message.answer(
                 "✅ Вы уже зарегистрированы и одобрены тренером!",
-                reply_markup=get_student_main_menu(),
+                reply_markup=student_menu_for(user),
             )
         return
 
@@ -869,7 +869,7 @@ async def approve_user_handler(callback: CallbackQuery, session: AsyncSession):
                 )
             ),
             reply_markup=(
-                get_guest_menu(is_viewer=True) if is_viewer else get_student_main_menu()
+                get_guest_menu(is_viewer=True) if is_viewer else student_menu_for(user)
             ),
             parse_mode="HTML",
         )

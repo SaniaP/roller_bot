@@ -27,6 +27,7 @@ from models import (
     STATUS_ACTIVE,
     STATUS_CLOSED,
     CoachStudent,
+    CommunityCoach,
 )
 from calculator import (  # noqa: F401 — используется в хендлерах ниже и внешними импортами
     calculate_single_trick,
@@ -37,6 +38,7 @@ from keyboards.skater_kb import (
     get_student_main_menu,
     get_student_training_menu,
     get_solo_main_menu,
+    student_menu_for,
 )
 from keyboards.common_kb import HANDBOOK_BTN
 from handlers.coach.stats import (
@@ -78,8 +80,9 @@ async def student_ask_for_pin(
         await message.answer("❌ Ваша учетная запись еще не одобрена тренером.")
         return
 
-    # Соло-спортсмен не подключается к тренировкам тренера — у него личная кнопка
-    if user.is_solo:
+    # Соло-спортсмен (не тренер) не подключается к чужим тренировкам — у него личная кнопка.
+    # Тренер-спортсмен (is_athlete_mode) МОЖЕТ подключаться к тренировкам других тренеров.
+    if user.is_solo and not user.is_athlete_mode:
         await message.answer(
             "🚀 Вы в одиночном режиме — PIN не нужен.\n"
             "Нажмите «▶️ Начать личную тренировку».",
@@ -106,7 +109,10 @@ async def cancel_pin_input(message: Message, state: FSMContext, session: AsyncSe
     ).scalar_one_or_none()
     await message.answer(
         "Вход отменен.",
-        reply_markup=get_student_main_menu(is_solo=bool(user and user.is_solo)),
+        reply_markup=get_student_main_menu(
+            is_solo=bool(user and user.is_solo) or bool(user and user.is_athlete_mode),
+            is_coach=bool(user and user.is_athlete_mode),
+        ),
     )
 
 
@@ -131,7 +137,7 @@ async def solo_start_workout(
     if not user.is_solo and not is_coach_athlete:
         await message.answer(
             "⛔ Личная тренировка доступна только в одиночном режиме.",
-            reply_markup=get_student_main_menu(),
+            reply_markup=student_menu_for(user),
         )
         return
 
@@ -184,15 +190,11 @@ async def solo_start_workout(
                     )
                 )
             ).all()
-            old_result = await calculate_workout_result(
-                old_logs, user, session
-            )
+            old_result = await calculate_workout_result(old_logs, user, session)
             if old_reg:
                 old_reg.training_points = old_result["training_points"]
                 old_reg.training_xp = old_result["training_xp"]
-                old_reg.final_result_json = json.dumps(
-                    old_result, ensure_ascii=False
-                )
+                old_reg.final_result_json = json.dumps(old_result, ensure_ascii=False)
                 user.xp += old_result["training_xp"]
                 old_level, old_level_up = await check_level_up(
                     user.level, user.xp, session
@@ -342,9 +344,7 @@ async def solo_finish_workout(
             t.id: t
             for t in (
                 await session.scalars(
-                    select(Trick).where(
-                        Trick.id.in_([log.trick_id for log in logs])
-                    )
+                    select(Trick).where(Trick.id.in_([log.trick_id for log in logs]))
                 )
             ).all()
         }
@@ -396,6 +396,32 @@ async def student_process_pin(
     existing_reg = (await session.execute(reg_check)).scalar_one_or_none()
 
     if not existing_reg:
+        # Тренер-спортсмен: мягкое предупреждение, если подключился к тренировке
+        # тренера из ДРУГОГО сообщества (норма — тренер из своего сообщества).
+        # Подключение при этом НЕ блокируется.
+        if user.is_athlete_mode:
+            workout_coach = (
+                await session.execute(
+                    select(User).where(User.id == active_workout.coach_id).limit(1)
+                )
+            ).scalar_one_or_none()
+            if workout_coach and workout_coach.id != user.id:
+                same_community = (
+                    await session.execute(
+                        select(CommunityCoach.community_id)
+                        .where(CommunityCoach.coach_id == workout_coach.id)
+                        .limit(1)
+                    )
+                ).scalar_one_or_none()
+                if (
+                    same_community is None
+                    or same_community != user.athlete_community_id
+                ):
+                    await message.answer(
+                        "⚠️ Это тренировка тренера из другого сообщества. "
+                        "Ваши очки не попадут в клубный рейтинг вашего сообщества."
+                    )
+
         # Создаем запись в workout_registrations
         registration = WorkoutRegistration(
             workout_id=active_workout.id,
@@ -446,7 +472,10 @@ async def student_process_pin(
         "✅ Вы успешно подключились к тренировке!\n\n"
         "Теперь вы можете самостоятельно отправлять выполненные трюки.\n"
         "Шнурки завязаны, бакли затянуты — погнали! 🚀",
-        reply_markup=get_student_training_menu(is_solo=bool(user.is_solo)),
+        # Кнопку «🏁 Завершить тренировку» показываем только на СОБСТВЕННОЙ личной
+        # тренировке (is_solo=True); на чужой тренировке финиширует её тренер.
+        # Тренер-спортсмен на чужой тренировке — обычный участник без «финиша».
+        reply_markup=get_student_training_menu(is_solo=bool(active_workout.is_solo)),
     )
 
 
@@ -509,7 +538,7 @@ async def show_categories_dynamic(
             await message.answer(
                 "❌ Активной тренировки нет — тренер её закрыл.\n"
                 "Трюк записать некуда. Попросите тренера открыть новую тренировку.",
-                reply_markup=get_student_main_menu(),
+                reply_markup=student_menu_for(user),
             )
             await state.clear()
             return
@@ -621,9 +650,7 @@ async def student_undo_last(message: Message, state: FSMContext, session: AsyncS
     if not workout:
         await message.answer(
             "❌ Активная тренировка не найдена.",
-            reply_markup=get_student_main_menu(
-                is_solo=bool(user.is_solo), is_coach=user.is_athlete_mode
-            ),
+            reply_markup=student_menu_for(user),
         )
         await state.clear()
         return
@@ -637,9 +664,9 @@ async def student_undo_last(message: Message, state: FSMContext, session: AsyncS
     if not last_log:
         await message.answer(
             "📭 Нечего отменять: вы пока не отправляли трюки на этой тренировке.",
-            reply_markup=get_student_training_menu(
-                is_solo=bool(user.is_solo or user.is_athlete_mode)
-            ),
+            # Меню зависит от ТИПА тренировки (workout.is_solo), а не от роли:
+            # на чужой тренировке кнопки «🏁 Завершить» быть не должно.
+            reply_markup=get_student_training_menu(is_solo=bool(workout.is_solo)),
         )
         return
 
@@ -685,9 +712,8 @@ async def student_undo_last(message: Message, state: FSMContext, session: AsyncS
             else ""
         )
         + "Можете продолжать тренировку.",
-        reply_markup=get_student_training_menu(
-            is_solo=bool(user.is_solo or user.is_athlete_mode)
-        ),
+        # Меню зависит от ТИПА тренировки, а не от роли пользователя
+        reply_markup=get_student_training_menu(is_solo=bool(workout.is_solo)),
     )
 
 
@@ -757,8 +783,9 @@ async def student_today_stats(
     if not logs:
         await message.answer(
             "📭 Вы пока не отправляли трюки на этой тренировке.",
+            # Меню зависит от ТИПА тренировки, а не от роли пользователя
             reply_markup=get_student_training_menu(
-                is_solo=bool(user.is_solo or user.is_athlete_mode)
+                is_solo=bool(active_workout.is_solo)
             ),
         )
         return
@@ -775,14 +802,11 @@ async def student_today_stats(
     pairs = [(log, trick_map.get(log.trick_id)) for log in logs]
     # Активный журнал использует тот же единый калькулятор, что и финализация.
     preview = await calculate_workout_result(logs, user, session)
-    text = build_workout_log_text_from_result(
-        active_workout, reg, user, pairs, preview
-    )
+    text = build_workout_log_text_from_result(active_workout, reg, user, pairs, preview)
     await message.answer(
         text,
-        reply_markup=get_student_training_menu(
-            is_solo=bool(user.is_solo or user.is_athlete_mode)
-        ),
+        # Меню зависит от ТИПА тренировки, а не от роли пользователя
+        reply_markup=get_student_training_menu(is_solo=bool(active_workout.is_solo)),
         parse_mode="HTML",
     )
 

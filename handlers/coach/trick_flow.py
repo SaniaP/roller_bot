@@ -221,10 +221,10 @@ async def process_cancel_input(
     if by_student:
         from keyboards.skater_kb import get_student_training_menu
 
-        # Ученик может быть соло-спортсменом или тренером в athlete-mode —
-        # в обоих случаях тренировка личная и меню должно содержать «🏁 Завершить»
-        student = await session.get(User, student_id)
-        is_solo = bool(student and (student.is_solo or student.is_athlete_mode))
+        # Меню зависит от ТИПА тренировки, а не от роли пользователя:
+        # на чужой тренировке кнопки «🏁 Завершить» быть не должно.
+        w = await session.get(Workout, workout_id) if workout_id else None
+        is_solo = bool(w and w.is_solo)
 
         # Сбрасываем состояние в активную тренировку ученика
         await state.clear()
@@ -307,9 +307,9 @@ async def cancel_input_on_other_action(
 
         is_solo = False
         if student_id:
-            student = await session.get(User, student_id)
-            # Тренер в athlete-mode тоже завершает свою личную тренировку сам
-            is_solo = bool(student and (student.is_solo or student.is_athlete_mode))
+            # Меню зависит от ТИПА тренировки, а не от роли пользователя
+            w = await session.get(Workout, workout_id) if workout_id else None
+            is_solo = bool(w and w.is_solo)
 
         await state.clear()
         await state.set_state(StudentStates.training_active)
@@ -458,9 +458,11 @@ async def _save_trick_log(
     student = await session.get(User, student_id)
     trick = await session.get(Trick, trick_id)
 
-    # Соло-спортсмен и тренер в режиме спортсмена: трюки не на проверку,
-    # а сразу в зачет (needs_review=False)
-    solo_mode = bool(student and (student.is_solo or student.is_athlete_mode))
+    # Режим «без проверки» определяется ТИПОМ тренировки (workout.is_solo),
+    # а не ролью пользователя: у тренера-спортсмена на СОБСТВЕННОЙ личной
+    # тренировке трюки сразу в зачет, а на ЧУЖОЙ — на проверку ведущему тренеру.
+    workout = await session.get(Workout, workout_id)
+    solo_mode = bool(workout and workout.is_solo)
 
     # Расчет очков и EXP (общий для тренера и ученика)
     calc_points, calc_xp = await calculate_single_trick(
@@ -552,11 +554,12 @@ def _coach_after_save_kb(workout_id: int, student_id: int):
 
 def _student_training_menu(is_solo: bool = False, is_coach_athlete: bool = False):
     """Reply-меню ученика после сохранения трюка.
-    is_coach_athlete — тренер в режиме спортсмена: его тренировка личная,
-    кнопку «🏁 Завершить тренировку» он тоже должен видеть."""
+    Меню определяется ТИПОМ тренировки: is_solo=True — личная тренировка
+    (есть «🏁 Завершить»), is_solo=False — чужая тренировка (финиш у её тренера).
+    is_coach_athlete больше не влияет на наличие кнопки финиша."""
     from keyboards.skater_kb import get_student_training_menu
 
-    return get_student_training_menu(is_solo=bool(is_solo or is_coach_athlete))
+    return get_student_training_menu(is_solo=is_solo)
 
 
 # =====================================================================

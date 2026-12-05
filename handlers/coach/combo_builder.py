@@ -130,11 +130,14 @@ async def _restore_menu_after_combo(
             cone_line=data.get("cone_line"),
         )
 
+        # Меню/зачет — по ТИПУ тренировки (is_solo), а не по роли пользователя
+        combo_workout = await session.get(Workout, workout_id)
+        combo_is_solo = bool(combo_workout and combo_workout.is_solo)
         if cancelled:
             msg_text = "↩️ Действие отменено."
-        elif saver.is_solo or saver.is_athlete_mode:
-            # Соло-спортсмен и тренер в athlete-mode: связка засчитывается сразу
-            # Соло-спортсмен: связка засчитывается сразу, без подтверждения тренера
+        elif combo_is_solo:
+            # Личная тренировка (is_solo=True): связка засчитывается сразу,
+            # без подтверждения тренера
             msg_text = (
                 "🧩 Связка засчитана!\n\n"
                 f"📊 <b>Начислено:</b>\n"
@@ -158,11 +161,10 @@ async def _restore_menu_after_combo(
                 pass
 
         # Отправляем ученику одно чистое сообщение
+        # (меню по ТИПУ тренировки, а не по роли)
         await target.answer(
             msg_text,
-            reply_markup=get_student_training_menu(
-                is_solo=bool(saver.is_solo or saver.is_athlete_mode)
-            ),
+            reply_markup=get_student_training_menu(is_solo=combo_is_solo),
         )
 
     # === ЛОГИКА ТРЕНЕРА ===
@@ -822,10 +824,12 @@ async def combo_save(
         )
     ).scalar_one_or_none()
     needs_review = bool(saver and saver.id == student.id and saver.role == "student")
-    # Тренер в режиме спортсмена (athlete mode) отправляет связку сам:
-    # она сразу в зачет, без подтверждения
+    # Тренер в режиме спортсмена (athlete mode) отправляет связку сам,
+    # но на ЧУЖОЙ тренировке (is_solo=False) она тоже идет на проверку ведущему тренеру.
+    # Решает ТИП тренировки, а не роль пользователя.
     if saver and saver.is_athlete_mode:
-        needs_review = False
+        workout_for_combo = await session.get(Workout, workout_id)
+        needs_review = not bool(workout_for_combo and workout_for_combo.is_solo)
 
     saved = 0
     for step, it in enumerate(items, start=1):

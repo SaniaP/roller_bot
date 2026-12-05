@@ -43,7 +43,7 @@ from handlers.coach.helpers import (
     draw_progress_bar,
     level_progress_percent,
 )
-from keyboards.skater_kb import get_student_main_menu
+from keyboards.skater_kb import get_student_main_menu, student_menu_for
 
 router = Router()
 
@@ -1652,7 +1652,8 @@ async def profile_cancel_birthdate(
             select(User).where(User.telegram_id == message.from_user.id)
         )
     ).scalar_one_or_none()
-    await message.answer("🚫 Ввод отменен.")
+    # Возвращаем правильное меню (у тренера-спортсмена — его собственное)
+    await message.answer("🚫 Ввод отменен.", reply_markup=student_menu_for(user))
     if user:
         await send_profile_message(message.bot, message.chat.id, user, session)
 
@@ -1695,9 +1696,11 @@ async def profile_process_birthdate(
             reply_markup=get_guest_menu(is_viewer=True),
         )
     else:
+        # Тренер-спортсмен возвращается в СВОЁ меню (с «Меню тренера»),
+        # обычный студент — в студенческое
         await message.answer(
             "✅ Дата рождения сохранена!",
-            reply_markup=get_student_main_menu(),
+            reply_markup=student_menu_for(user),
         )
 
     # Показываем обновленный профиль (с фото / каптионом / текстом)
@@ -1741,7 +1744,8 @@ async def profile_cancel_status(
             select(User).where(User.telegram_id == message.from_user.id)
         )
     ).scalar_one_or_none()
-    await message.answer("🚫 Ввод отменен.")
+    # Возвращаем правильное меню (у тренера-спортсмена — его собственное)
+    await message.answer("🚫 Ввод отменен.", reply_markup=student_menu_for(user))
     if user:
         await send_profile_message(message.bot, message.chat.id, user, session)
 
@@ -1771,6 +1775,7 @@ async def profile_process_status(
     user.custom_status = text
     await session.commit()
     await state.clear()
-    await message.answer("✅ Статус обновлен!")
+    # Возвращаем правильное меню (у тренера-спортсмена — его собственное)
+    await message.answer("✅ Статус обновлен!", reply_markup=student_menu_for(user))
 
     await send_profile_message(message.bot, message.chat.id, user, session)

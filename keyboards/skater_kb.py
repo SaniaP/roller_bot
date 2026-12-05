@@ -24,19 +24,31 @@ def get_student_main_menu(
     кнопка называется «▶️ Продолжить личную тренировку»."""
     if is_solo:
         bottom_row = [
-            KeyboardButton(text="🔗 Привязаться к тренеру")
-            if not is_coach
-            else KeyboardButton(text="👨‍🏫 Меню тренера")
+            (
+                KeyboardButton(text="🔗 Привязаться к тренеру")
+                if not is_coach
+                else KeyboardButton(text="👨‍🏫 Меню тренера")
+            )
         ]
         workout_btn_text = (
             "▶️ Продолжить личную тренировку"
             if has_active_workout
             else "▶️ Начать личную тренировку"
         )
+        # Тренер-спортсмен: кнопка подключения к ЧУЖОЙ тренировке по PIN —
+        # в одном ряду с личной тренировкой (тот же поток, что у обычного студента)
+        workout_row = (
+            [
+                KeyboardButton(text=workout_btn_text),
+                KeyboardButton(text="🔑 Подключиться к тренировке"),
+            ]
+            if is_coach
+            else [KeyboardButton(text=workout_btn_text)]
+        )
         return ReplyKeyboardMarkup(
             keyboard=[
                 [KeyboardButton(text="👤 Мой персонаж")],
-                [KeyboardButton(text=workout_btn_text)],
+                workout_row,
                 [
                     KeyboardButton(text="📚 База трюков"),
                     KeyboardButton(text="📈 Рейтинги"),
@@ -70,6 +82,18 @@ def get_student_main_menu(
 
 # Обратная совместимость: старое имя функции
 get_solo_main_menu = get_student_main_menu
+
+
+def student_menu_for(user) -> ReplyKeyboardMarkup:
+    """Правильное главное меню по объекту User: обычный студент, соло или
+    тренер в режиме спортсмена (его меню содержит «👨‍🏫 Меню тренера» и
+    «🔑 Подключиться к тренировке»)."""
+    is_coach = bool(user and user.is_athlete_mode)
+    is_solo = bool(user and user.is_solo) or is_coach
+    return get_student_main_menu(
+        is_solo=is_solo,
+        is_coach=is_coach,
+    )
 
 
 def get_student_training_menu(is_solo: bool = False) -> ReplyKeyboardMarkup:
