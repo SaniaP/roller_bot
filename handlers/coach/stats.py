@@ -375,7 +375,7 @@ async def build_rating_text(
     students = (await session.execute(query)).scalars().all()
 
     if not students:
-        return "📈 <b>Рейтинг спортсменов</b>\n\nПока никого нет по выбранным фильтрам."
+        return "📈 <b>Рейтинг</b>\n\nПока никого нет по выбранным фильтрам."
 
     # Для сортировки по очкам пересортировываем средствами Python по BP
     if sort == "score":
@@ -389,13 +389,41 @@ async def build_rating_text(
         "exp": "по опыту",
         "score": "по очкам",
     }
-    scope_titles = {
-        RATING_SCOPE_MY: "👤 мой ТОП",
-        RATING_SCOPE_COMMUNITY: "🏘 сообщество",
-        RATING_SCOPE_GLOBAL: "🌍 общий рейтинг",
+    age_labels = {
+        "kids": "До 8 лет",
+        "teens": "8-17",
+        "adults": "18+",
     }
-    scope_part = f" • {scope_titles[scope]}" if scope in scope_titles else ""
-    lines = [f"📈 <b>Рейтинг спортсменов</b> ({titles.get(sort, sort)}{scope_part})\n"]
+
+    # Заголовок: «📈 Рейтинг (сортировка • [возраст] • [область])».
+    # Возраст добавляется только для конкретной категории (all — без параметра).
+    header_parts = [titles.get(sort, sort)]
+    if age in age_labels:
+        header_parts.append(age_labels[age])
+
+    if scope == RATING_SCOPE_MY:
+        coach_id = await _coach_id_by_tg(session, telegram_id) if telegram_id else None
+        coach = await session.get(User, coach_id) if coach_id else None
+        header_parts.append(
+            f"👤 тренер {coach.full_name}" if coach else "👤 мой ТОП"
+        )
+    elif scope == RATING_SCOPE_COMMUNITY:
+        coach_id = await _coach_id_by_tg(session, telegram_id) if telegram_id else None
+        community_name = None
+        if coach_id:
+            community_id = await session.scalar(
+                select(CommunityCoach.community_id).where(
+                    CommunityCoach.coach_id == coach_id
+                )
+            )
+            if community_id:
+                community = await session.get(Community, community_id)
+                community_name = community.name if community else None
+        header_parts.append(community_name or "🏘 сообщество")
+    elif scope == RATING_SCOPE_GLOBAL:
+        header_parts.append("🌍 общий рейтинг")
+
+    lines = [f"📈 <b>Рейтинг</b> ({' • '.join(header_parts)})\n"]
 
     for i, st in enumerate(students, start=1):
         best_points = await _best_training_points(session, st.id)
