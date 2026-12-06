@@ -24,16 +24,17 @@ from models import Community, CommunityCoach, User
 # ============================================
 # КОНФИГУРАЦИЯ
 # ============================================
-USER_IDS_TO_ADD = [73]  # id пользователей из таблицы users или пусто если юзер новый
+USER_IDS_TO_ADD = []  # id пользователей из таблицы users или пусто если юзер новый
 COMMUNITY_NAME = "Inmove"  # имя комьюнити (создаётся, если его нет)
 COMMUNITY_ID = (
-    3  # id конкретного комьюнити (приоритетнее имени; None = искать по имени)
+    1  # id конкретного комьюнити (приоритетнее имени; None = искать по имени)
 )
 
-# Включать тренеру режим спортсмена (athlete_mode) в этом комьюнити?
-# user.athlete_community_id = community.id — тренер выступает как спортсмен
-# за это комьюнити, не мешая своим ученикам в рейтингах.
+# Включать тренеру режим спортсмена (athlete_mode)?
+# Если ATHLETE_COMMUNITY_ID задан — используется он (тренер выступает как
+# спортсмен за это комьюнити); иначе при ENABLE_ATHLETE_MODE — community.id.
 ENABLE_ATHLETE_MODE = True
+ATHLETE_COMMUNITY_ID = 1  # None = использовать community.id при ENABLE_ATHLETE_MODE
 
 # Создавать пользователя, если его нет в базе?
 CREATE_IF_MISSING = True
@@ -41,7 +42,7 @@ CREATE_IF_MISSING = True
 # Данные для создания новых пользователей (используются, если CREATE_IF_MISSING=True).
 # Каждый пользователь создаётся со статусом coach и сразу добавляется в комьюнити.
 NEW_USERS_DATA = [
-    # {"telegram_id": 949090583, "full_name": "Anastacia", "phone": +375447276669},
+     {"telegram_id": 1351998118, "full_name": "Игроооорь"},
     # {"telegram_id": 987654321, "full_name": "Пётр Петров", "phone": "+79001234567"},
 ]
 
@@ -102,19 +103,17 @@ async def add_coaches_to_community():
                 user.is_solo = False
                 print(f"Пользователь id={uid} выведен из соло-режима (is_solo=False).")
 
-            # Режим спортсмена: тренер выступает как спортсмен за это комьюнити.
-            # Выставляем ДО проверки «уже в комьюнити», чтобы режим включался
-            # даже если связь CommunityCoach уже существует.
-            if ENABLE_ATHLETE_MODE:
-                if user.athlete_community_id == community.id:
+            # Режим спортсмена: тренер выступает как спортсмен за комьюнити.
+            athlete_cid = ATHLETE_COMMUNITY_ID if ATHLETE_COMMUNITY_ID is not None else (community.id if ENABLE_ATHLETE_MODE else None)
+            if athlete_cid is not None:
+                if user.athlete_community_id == athlete_cid:
                     print(
-                        f"Режим спортсмена уже включен (athlete_community_id={community.id})."
+                        f"Режим спортсмена уже включен (athlete_community_id={athlete_cid})."
                     )
                 else:
-                    user.athlete_community_id = community.id
+                    user.athlete_community_id = athlete_cid
                     print(
-                        f"Включен режим спортсмена: athlete_community_id={community.id} "
-                        f"('{community.name}')."
+                        f"Включен режим спортсмена: athlete_community_id={athlete_cid}."
                     )
 
             # Проверяем, не состоит ли уже в этом комьюнити
@@ -163,7 +162,15 @@ async def add_coaches_to_community():
                         f"Создан новый пользователь: {new_user.full_name} (id={uid}, role='coach')."
                     )
 
-                # Проверяем, не состоит ли уже в этом комьюнити
+                # Режим спортсмена для нового/существующего пользователя
+                athlete_cid = ATHLETE_COMMUNITY_ID if ATHLETE_COMMUNITY_ID is not None else (community.id if ENABLE_ATHLETE_MODE else None)
+                if athlete_cid is not None:
+                    if existing is not None and existing.athlete_community_id == athlete_cid:
+                        pass
+                    else:
+                        user_obj = existing if existing is not None else new_user
+                        user_obj.athlete_community_id = athlete_cid
+                        print(f"Включен режим спортсмена: athlete_community_id={athlete_cid}.")
                 exists = await session.execute(
                     select(CommunityCoach).where(
                         CommunityCoach.community_id == community.id,

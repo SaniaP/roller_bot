@@ -411,12 +411,21 @@ async def process_finish_workout(
         if not reg:
             continue
         student = students_dict.get(reg.student_id)
+        if reg.caused_level_up:
+            viewer_message = (
+                "🏁 Тренировка завершена тренером: \n"
+                f"Score: {reg.training_points} | EXP: +{reg.training_xp} "
+                f"🔥 LEVEL UP! Новый уровень: {student.level}!"
+            )
+        else:
+            viewer_message = (
+                "🏁 Тренировка завершена тренером: \n"
+                f"Score: {reg.training_points} | EXP: +{reg.training_xp}"
+            )
         try:
             await callback.bot.send_message(
                 viewer.telegram_id,
-                "🏁 Тренировка завершена тренером.\n"
-                f"Итог {student.full_name}: {reg.training_points} очков, "
-                f"+{reg.training_xp} EXP.",
+                viewer_message,
             )
         except Exception:
             # Зритель мог заблокировать бота — не прерываем закрытие тренировки
