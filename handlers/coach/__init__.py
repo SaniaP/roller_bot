@@ -37,3 +37,5 @@ router.include_router(workout.router)
 router.include_router(trick_flow.router)
 router.include_router(review.router)
 router.include_router(combo_builder.router)
+from handlers.coach import autofill
+router.include_router(autofill.router)

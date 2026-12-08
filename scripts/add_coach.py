@@ -27,14 +27,14 @@ from models import Community, CommunityCoach, User
 USER_IDS_TO_ADD = []  # id пользователей из таблицы users или пусто если юзер новый
 COMMUNITY_NAME = "Inmove"  # имя комьюнити (создаётся, если его нет)
 COMMUNITY_ID = (
-    1  # id конкретного комьюнити (приоритетнее имени; None = искать по имени)
+    3  # id конкретного комьюнити (приоритетнее имени; None = искать по имени)
 )
 
 # Включать тренеру режим спортсмена (athlete_mode)?
 # Если ATHLETE_COMMUNITY_ID задан — используется он (тренер выступает как
 # спортсмен за это комьюнити); иначе при ENABLE_ATHLETE_MODE — community.id.
 ENABLE_ATHLETE_MODE = True
-ATHLETE_COMMUNITY_ID = 1  # None = использовать community.id при ENABLE_ATHLETE_MODE
+ATHLETE_COMMUNITY_ID = 3  # None = использовать community.id при ENABLE_ATHLETE_MODE
 
 # Создавать пользователя, если его нет в базе?
 CREATE_IF_MISSING = True
@@ -42,7 +42,7 @@ CREATE_IF_MISSING = True
 # Данные для создания новых пользователей (используются, если CREATE_IF_MISSING=True).
 # Каждый пользователь создаётся со статусом coach и сразу добавляется в комьюнити.
 NEW_USERS_DATA = [
-     {"telegram_id": 1351998118, "full_name": "Игроооорь"},
+     {"telegram_id": 883141517, "full_name": "Кира"},
     # {"telegram_id": 987654321, "full_name": "Пётр Петров", "phone": "+79001234567"},
 ]
 

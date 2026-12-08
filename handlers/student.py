@@ -232,6 +232,12 @@ async def solo_start_workout(
             reply_markup=get_student_training_menu(is_solo=True),
             parse_mode="HTML",
         )
+        # Автозаполнение: чек-бокс трюков из последней закрытой тренировки
+        from handlers.coach.autofill import try_send_autofill_prompt
+
+        await try_send_autofill_prompt(
+            message.bot, message.chat.id, state, workout, user, session
+        )
     else:
         await message.answer(
             f"↩️ Продолжаем личную тренировку №{workout.id}.",
@@ -476,6 +482,19 @@ async def student_process_pin(
         # тренировке (is_solo=True); на чужой тренировке финиширует её тренер.
         # Тренер-спортсмен на чужой тренировке — обычный участник без «финиша».
         reply_markup=get_student_training_menu(is_solo=bool(active_workout.is_solo)),
+    )
+
+    # Автозаполнение: чек-бокс трюков из последней закрытой тренировки
+    # (после приветствия, чтобы порядок сообщений был корректный)
+    from handlers.coach.autofill import try_send_autofill_prompt
+
+    await try_send_autofill_prompt(
+        message.bot,
+        message.chat.id,
+        state,
+        active_workout,
+        user,
+        session,
     )
 
 

@@ -218,6 +218,29 @@ async def show_skater_card_or_main_list(
         session.add(reg)
         await session.commit()
 
+        # Автозаполнение: только что добавленному спортсмену предлагаем
+        # чек-бокс трюков из его последней закрытой тренировки
+        from handlers.coach.autofill import try_send_autofill_prompt
+
+        workout = await session.get(Workout, workout_id)
+        student_new = await session.get(User, student_id)
+        if workout and student_new:
+            try:
+                await try_send_autofill_prompt(
+                    callback.bot,
+                    callback.message.chat.id,
+                    None,  # FSM-контекст недоступен в callback — восстановим из БД
+                    workout,
+                    student_new,
+                    session,
+                )
+            except Exception as e:
+                import logging
+
+                logging.getLogger(__name__).warning(
+                    f"Не удалось показать автозаполнение: {e}"
+                )
+
     student = await session.get(User, student_id)
 
     # Тянем все логи трюков этого ученика за текущую сессию (+ трюки для названий)
