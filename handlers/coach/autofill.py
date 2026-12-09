@@ -31,7 +31,11 @@ from datetime import timezone
 from typing import Optional
 
 from aiogram import Router, F
-from aiogram.types import CallbackQuery, InlineKeyboardMarkup
+from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+)
 from aiogram.fsm.context import (
     FSMContext,
 )  # noqa: F401 — параметр state в try_send_autofill_prompt
@@ -155,22 +159,17 @@ def _mult_label(multiplier) -> str:
 
 
 def _format_autofill_text(workout: Workout, items) -> str:
-    """Текст чек-бокса (пункты перечислены в самом тексте, без отметок —
-    отметки отображаются на кнопках клавиатуры)."""
+    """Текст чек-бокса: только шапка с номером и датой. Перечень трюков
+    отображается на кнопках клавиатуры, дублировать его в тексте не нужно."""
     date_str = (
         workout.date.astimezone(timezone.utc).strftime("%d.%m.%Y")
         if workout.date
         else "—"
     )
-    lines = [f"Из прошлой тренировки (№{workout.id} от {date_str}):"]
-    for log, trick in items:
-        name = trick.name if trick else "Трюк"
-        lines.append(
-            f"• {name} ({log.cone_line or '80'}) - {log.quantity} {_mult_label(log.execution_multiplier)}".rstrip()
-        )
-    lines.append("")
-    lines.append("Отметьте нужное нажатием и нажмите «✅ Добавить выбранное».")
-    return "\n".join(lines)
+    return (
+        f"Отметьте нужное из прошлой тренировки (№{workout.id} от {date_str}) "
+        "и нажмите «➕ Добавить в тренировку»"
+    )
 
 
 def _build_autofill_kb(
@@ -189,28 +188,54 @@ def _build_autofill_kb(
         name = trick.name if trick else "Трюк"
         mark = "✅" if mask & (1 << i) else "☐"
         next_mask = mask ^ (1 << i)
-        builder.button(
-            text=f"{mark} {name} ({log.cone_line or '80'}) - {log.quantity} {_mult_label(log.execution_multiplier)}".rstrip(),
-            callback_data=AutofillAction(
-                action="toggle",
-                workout_id=workout_id,
-                student_id=student_id,
-                mask=next_mask,
-            ),
+        builder.row(
+            InlineKeyboardButton(
+                text=f"{mark} {name} ({log.cone_line or '80'}) - {log.quantity} {_mult_label(log.execution_multiplier)}".rstrip(),
+                callback_data=AutofillAction(
+                    action="toggle",
+                    workout_id=workout_id,
+                    student_id=student_id,
+                    mask=next_mask,
+                ).pack(),
+            )
         )
-    builder.button(
-        text="✅ Добавить выбранное",
-        callback_data=AutofillAction(
-            action="apply", workout_id=workout_id, student_id=student_id, mask=mask
+    count = bin(mask).count("1")
+    # Чекбокс-анимация: ✅ если действие «сработало» (всё выбрано / всё снято),
+    # иначе пустой квадрат — как у обычных пунктов списка.
+    full_mask = (1 << len(items)) - 1 if items else 0
+    all_mark = "✅" if mask == full_mask else "☐"
+    none_mark = "✅" if mask == 0 else "☐"
+    # Ряд из двух кнопок: выбрать всё / снять всё
+    builder.row(
+        InlineKeyboardButton(
+            text=f"{all_mark} Выбрать всё",
+            callback_data=AutofillAction(
+                action="all", workout_id=workout_id, student_id=student_id, mask=mask
+            ).pack(),
+        ),
+        InlineKeyboardButton(
+            text=f"{none_mark} Снять всё",
+            callback_data=AutofillAction(
+                action="none", workout_id=workout_id, student_id=student_id, mask=mask
+            ).pack(),
         ),
     )
-    builder.button(
-        text="❌ Пропустить",
-        callback_data=AutofillAction(
-            action="skip", workout_id=workout_id, student_id=student_id, mask=mask
-        ),
+    builder.row(
+        InlineKeyboardButton(
+            text=f"➕ Добавить в тренировку ({count})",
+            callback_data=AutofillAction(
+                action="apply", workout_id=workout_id, student_id=student_id, mask=mask
+            ).pack(),
+        )
     )
-    builder.adjust(1)
+    builder.row(
+        InlineKeyboardButton(
+            text="❌ Пропустить",
+            callback_data=AutofillAction(
+                action="skip", workout_id=workout_id, student_id=student_id, mask=mask
+            ).pack(),
+        )
+    )
     return builder.as_markup()
 
 
@@ -361,6 +386,81 @@ class _StubLog:
         self.execution_multiplier = execution_multiplier
 
 
+@router.callback_query(AutofillAction.filter(F.action == "all"))
+async def autofill_select_all(
+    callback: CallbackQuery,
+    callback_data: AutofillAction,
+    session: AsyncSession,
+):
+    """Выбрать все трюки (маска из всех единиц)."""
+    items = await _load_items(
+        session, callback_data.workout_id, callback_data.student_id
+    )
+    if not items:
+        await callback.answer("Сессия истекла. Подключитесь заново.", show_alert=True)
+        return
+    trick_ids = [it[0] for it in items]
+    tricks = {
+        t.id: t
+        for t in (
+            await session.scalars(select(Trick).where(Trick.id.in_(trick_ids or [0])))
+        ).all()
+    }
+    pairs = [
+        (_StubLog(trick_id, cone_line, quantity, _mult), tricks.get(trick_id))
+        for trick_id, cone_line, quantity, _mult in items
+    ]
+    full_mask = (1 << len(items)) - 1
+    kb = _build_autofill_kb(
+        callback_data.workout_id,
+        callback_data.student_id,
+        pairs,
+        mask=full_mask,
+    )
+    try:
+        await callback.message.edit_reply_markup(reply_markup=kb)
+    except Exception:
+        pass
+    await callback.answer()
+
+
+@router.callback_query(AutofillAction.filter(F.action == "none"))
+async def autofill_clear_all(
+    callback: CallbackQuery,
+    callback_data: AutofillAction,
+    session: AsyncSession,
+):
+    """Снять все отметки (маска = 0)."""
+    items = await _load_items(
+        session, callback_data.workout_id, callback_data.student_id
+    )
+    if not items:
+        await callback.answer("Сессия истекла. Подключитесь заново.", show_alert=True)
+        return
+    trick_ids = [it[0] for it in items]
+    tricks = {
+        t.id: t
+        for t in (
+            await session.scalars(select(Trick).where(Trick.id.in_(trick_ids or [0])))
+        ).all()
+    }
+    pairs = [
+        (_StubLog(trick_id, cone_line, quantity, _mult), tricks.get(trick_id))
+        for trick_id, cone_line, quantity, _mult in items
+    ]
+    kb = _build_autofill_kb(
+        callback_data.workout_id,
+        callback_data.student_id,
+        pairs,
+        mask=0,
+    )
+    try:
+        await callback.message.edit_reply_markup(reply_markup=kb)
+    except Exception:
+        pass
+    await callback.answer()
+
+
 @router.callback_query(AutofillAction.filter(F.action.in_({"apply", "skip"})))
 async def autofill_apply_or_skip(
     callback: CallbackQuery,
@@ -407,6 +507,12 @@ async def autofill_apply_or_skip(
         return
 
     mask = int(callback_data.mask or 0)
+    # Ничего не выбрано — сценарий НЕ завершаем, предлагаем сделать выбор
+    if callback_data.action == "apply" and mask == 0:
+        await callback.answer(
+            "Выберите хотя бы один трюк или нажмите «Пропустить»", show_alert=True
+        )
+        return
     by_student = bool(
         callback.from_user
         and student.telegram_id

@@ -330,8 +330,19 @@ async def show_skater_card_or_main_list(
             elif tier_mult is not None and float(tier_mult) < 1.0:
                 name += " ⚠️"
             lines.append(f"• {name}{marks}")
+            mult_note = ""
+            if (
+                log.execution_multiplier is not None
+                and float(log.execution_multiplier) != 1.0
+            ):
+                m = float(log.execution_multiplier)
+                if m < 1.0:
+                    mult_note = f" • (-{round((1.0 - m) * 100)}%)"
+                else:
+                    mult_note = f" • (+{round((m - 1.0) * 100)}%)"
             lines.append(
-                f"{log.quantity} кон. ({log.cone_line}) — "
+                f"{log.quantity} кон. ({log.cone_line})"
+                f"{mult_note} — "
                 f"{log.calculated_points:.1f} очк. | +{xp_value} EXP"
             )
 

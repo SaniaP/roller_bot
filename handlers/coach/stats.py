@@ -202,11 +202,7 @@ async def _rating_students_for_scope(
     if scope == RATING_SCOPE_GLOBAL:
         # Все ученики с тренером + все тренеры-спортсмены (athlete mode).
         ids = (
-            (
-                await session.execute(
-                    select(CoachStudent.student_id).distinct()
-                )
-            )
+            (await session.execute(select(CoachStudent.student_id).distinct()))
             .scalars()
             .all()
         )
@@ -404,9 +400,7 @@ async def build_rating_text(
     if scope == RATING_SCOPE_MY:
         coach_id = await _coach_id_by_tg(session, telegram_id) if telegram_id else None
         coach = await session.get(User, coach_id) if coach_id else None
-        header_parts.append(
-            f"👤 тренер {coach.full_name}" if coach else "👤 мой ТОП"
-        )
+        header_parts.append(f"👤 тренер {coach.full_name}" if coach else "👤 мой ТОП")
     elif scope == RATING_SCOPE_COMMUNITY:
         coach_id = await _coach_id_by_tg(session, telegram_id) if telegram_id else None
         community_name = None
@@ -813,12 +807,12 @@ def _result_mark(note: str | None) -> str:
 
 
 def _mult_note(multiplier: float | None) -> str:
-    """Добавка про качество исполнения: (-30%) при снижении, кач. X при повышении."""
+    """Добавка про качество исполнения: (-30%) при снижении, (+10%) при повышении."""
     if not multiplier or multiplier == 1.0:
         return ""
     if multiplier < 1.0:
         return f" • (-{(1.0 - multiplier) * 100:.0f}%)"
-    return f" • кач. {multiplier:.2f}"
+    return f" • (+{(multiplier - 1.0) * 100:.0f}%)"
 
 
 async def _level_reqs_at_workout(
@@ -898,12 +892,8 @@ def build_workout_log_text_from_result(
     missing = categories["missing"]
     if missing:
         parts.append("⚠️ Штрафы:")
-        parts.append(
-            f"• Недобор категорий: -{categories['points_penalty']:.1f} очк."
-        )
-        parts.append(
-            f"• Недобор категорий: -{missing * 10}% EXP"
-        )
+        parts.append(f"• Недобор категорий: -{categories['points_penalty']:.1f} очк.")
+        parts.append(f"• Недобор категорий: -{missing * 10}% EXP")
 
     log_results = result.get("logs", {})
     combos_by_id = {item["combo_id"]: item for item in result.get("combos", [])}
@@ -922,9 +912,8 @@ def build_workout_log_text_from_result(
         combo = combos_by_id.get(combo_id, {})
         sport_ratio = float(combo.get("sport_ratio", 1.0))
         xp_ratio = float(combo.get("xp_ratio", 1.0))
-        combo_mark = (
-            (" 🏅" if combo.get("sport_selected") else "")
-            + ("✨" if combo.get("xp_selected") else "")
+        combo_mark = (" 🏅" if combo.get("sport_selected") else "") + (
+            "✨" if combo.get("xp_selected") else ""
         )
         # Пометка о снижении — один раз в конце строки, после EXP.
         # Если очки и опыт снижены одинаково, пометка не дублируется.
@@ -958,9 +947,8 @@ def build_workout_log_text_from_result(
         parts.append("\n🎯 <b>Одиночные трюки:</b>")
         for log, trick in singles:
             details = log_results.get(str(log.id), {})
-            marks = (
-                (" 🏅" if details.get("sport_selected") else "")
-                + ("✨" if details.get("xp_selected") else "")
+            marks = (" 🏅" if details.get("sport_selected") else "") + (
+                "✨" if details.get("xp_selected") else ""
             )
             name = trick.name if trick else f"Трюк #{log.trick_id}"
             original_xp = int(details.get("xp_standalone", log.calculated_xp or 0))
@@ -1545,10 +1533,14 @@ async def stats_workout_details(
         # training_points/training_xp/User.xp, далее текст читается из кеша.
         level_reqs = await _level_reqs_at_workout(student, workout, session)
         combo_exp = await _combo_exp_map(logs, student, session)
-        text = build_workout_log_text(workout, reg, student, logs, level_reqs, combo_exp)
+        text = build_workout_log_text(
+            workout, reg, student, logs, level_reqs, combo_exp
+        )
         if workout.status == STATUS_CLOSED:
             if reg.caused_level_up:
-                text = fit_telegram_text(text + "\n🔥 Уровень повышен на этой тренировке!")
+                text = fit_telegram_text(
+                    text + "\n🔥 Уровень повышен на этой тренировке!"
+                )
             reg.legacy_display_text = text
             await session.commit()
 
