@@ -63,43 +63,26 @@ async def get_coach_menu_for_tg(session: AsyncSession, telegram_id: int):
 
 
 async def get_workout_students(session: AsyncSession, workout_id: int) -> list[User]:
-    """Список спортсменов, зарегистрированных на тренировку"""
-    regs = (
-        (
-            await session.execute(
-                select(WorkoutRegistration).where(
-                    WorkoutRegistration.workout_id == workout_id
-                )
-            )
-        )
-        .scalars()
-        .all()
+    """Список спортсменов, зарегистрированных на тренировку."""
+    result = await session.execute(
+        select(User)
+        .join(WorkoutRegistration, WorkoutRegistration.student_id == User.id)
+        .where(WorkoutRegistration.workout_id == workout_id)
     )
-    students = []
-    for r in regs:
-        st = await session.get(User, r.student_id)
-        if st:
-            students.append(st)
-    return students
+    return result.scalars().all()
 
 
 async def get_coach_students(session: AsyncSession, coach_id: int) -> list[User]:
-    """Список учеников конкретного тренера (через CoachStudent)"""
-    links = (
-        (
-            await session.execute(
-                select(CoachStudent).where(CoachStudent.coach_id == coach_id)
-            )
+    """Список учеников конкретного тренера (через CoachStudent)."""
+    result = await session.execute(
+        select(User)
+        .join(CoachStudent, CoachStudent.student_id == User.id)
+        .where(
+            CoachStudent.coach_id == coach_id,
+            User.role == "student",
         )
-        .scalars()
-        .all()
     )
-    students = []
-    for link in links:
-        st = await session.get(User, link.student_id)
-        if st and st.role == "student":
-            students.append(st)
-    return students
+    return result.scalars().all()
 
 
 async def get_trick_categories(session: AsyncSession) -> list[str]:
