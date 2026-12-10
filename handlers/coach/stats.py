@@ -373,13 +373,48 @@ async def build_rating_text(
     if not students:
         return "📈 <b>Рейтинг</b>\n\nПока никого нет по выбранным фильтрам."
 
-    # Для сортировки по очкам пересортировываем средствами Python по BP
+    # Загружаем лучшие BP всех участников одним групповым запросом.
+    # Эти значения используются и для сортировки, и для вывода рейтинга.
+    student_ids = [st.id for st in students]
+    bp_rows = await session.execute(
+        select(
+            WorkoutRegistration.student_id,
+            func.max(WorkoutRegistration.training_points),
+        )
+        .join(Workout, Workout.id == WorkoutRegistration.workout_id)
+        .where(
+            WorkoutRegistration.student_id.in_(student_ids),
+            Workout.status == STATUS_CLOSED,
+            or_(
+                Workout.is_solo.is_(False),
+                Workout.community_id.is_not(None),
+            ),
+        )
+        .group_by(WorkoutRegistration.student_id)
+    )
+    best_points_by_student = {
+        student_id: points for student_id, points in bp_rows.all()
+    }
+
+    # Требования текущего и следующего уровня тоже загружаем одной выборкой.
+    required_levels = {
+        level
+        for st in students
+        for level in (st.level, st.level + 1)
+    }
+    level_rows = await session.execute(
+        select(LevelExperience).where(LevelExperience.level.in_(required_levels))
+    )
+    level_requirements = {
+        item.level: item for item in level_rows.scalars().all()
+    }
+
+    # Сортировка стабильная: при одинаковом BP сохраняется исходный порядок.
     if sort == "score":
-        scored = [
-            (st, await _best_training_points(session, st.id) or 0.0) for st in students
-        ]
-        scored.sort(key=lambda pair: pair[1], reverse=True)
-        students = [st for st, _bp in scored]
+        students.sort(
+            key=lambda st: best_points_by_student.get(st.id) or 0.0,
+            reverse=True,
+        )
 
     titles = {
         "exp": "по опыту",
@@ -420,11 +455,11 @@ async def build_rating_text(
     lines = [f"📈 <b>Рейтинг</b> ({' • '.join(header_parts)})\n"]
 
     for i, st in enumerate(students, start=1):
-        best_points = await _best_training_points(session, st.id)
+        best_points = best_points_by_student.get(st.id)
         bp = f"{best_points:.1f}" if best_points is not None else "—"
-        next_reqs = await session.get(LevelExperience, st.level + 1)
+        next_reqs = level_requirements.get(st.level + 1)
         if next_reqs:
-            cur_reqs = await session.get(LevelExperience, st.level)
+            cur_reqs = level_requirements.get(st.level)
             prev_xp = cur_reqs.required_xp if cur_reqs else 0
             percent = level_progress_percent(st.xp, prev_xp, next_reqs.required_xp)
             bar = draw_progress_bar(percent)
