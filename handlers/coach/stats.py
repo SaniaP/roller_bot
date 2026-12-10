@@ -483,7 +483,7 @@ def build_rating_keyboard(
             callback_data=f"rating:{'score' if sort == 'exp' else 'exp'}:{age}:{rank}",
         ),
         InlineKeyboardButton(
-            text=f"{mark(sort == 'score')}🎯 По Очкам",
+            text=f"{mark(sort == 'score')}🏅 По Очкам",
             callback_data=f"rating:{'exp' if sort == 'score' else 'score'}:{age}:{rank}",
         ),
     )
