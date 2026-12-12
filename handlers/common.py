@@ -218,15 +218,37 @@ async def cmd_start(message: Message, state: FSMContext, session: AsyncSession):
     # ЛОГИКА ДЛЯ СУЩЕСТВУЮЩИХ СПОРТСМЕНОВ И ЗРИТЕЛЕЙ
     # ==========================================
     else:
-        # Если пользователь еще не одобрен тренером (спортсмен или зритель)
+        # Если пользователь еще не одобрен тренером (спортсмен или зритель).
+        # Открепленный тренером (is_approved=False, без связи CoachStudent)
+        # попадает сюда же: для него заново открывается путь регистрации.
         if not user.is_approved:
-            await message.answer(
-                f"⏳ Привет, <b>{escape(user.full_name or '')}</b>!\n\n"
-                "Ваша заявка всё ещё находится на рассмотрении у тренера.\n"
-                "Пожалуйста, дождитесь подтверждения.",
-                reply_markup=get_guest_menu(),
-                parse_mode="HTML",
-            )
+            has_link = (
+                await session.execute(
+                    select(CoachStudent.id)
+                    .where(CoachStudent.student_id == user.id)
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            if has_link is not None:
+                await message.answer(
+                    f"⏳ Привет, <b>{escape(user.full_name or '')}</b>!\n\n"
+                    "Ваша заявка всё ещё находится на рассмотрении у тренера.\n"
+                    "Пожалуйста, дождитесь подтверждения.",
+                    reply_markup=get_guest_menu(),
+                    parse_mode="HTML",
+                )
+            else:
+                # Открепленный: сбрасываем роль и показываем гостевое меню,
+                # чтобы он выбрал путь заново
+                user.role = "student"
+                user.is_solo = False
+                await session.commit()
+                await message.answer(
+                    f"👋 Привет, <b>{escape(user.full_name or '')}</b>!\n\n"
+                    "Тренер открепил вас — выберите дальнейший путь:",
+                    reply_markup=get_guest_menu(),
+                    parse_mode="HTML",
+                )
         # Одобренный зритель — меню с рейтингом (полный доступ)
         elif user.role == "viewer":
             await message.answer(
@@ -284,13 +306,37 @@ async def guest_register_request(message: Message, session: AsyncSession):
         await session.execute(select(User).where(User.telegram_id == tg_id))
     ).scalar_one_or_none()
 
-    # Если заявка уже на рассмотрении — напоминаем
+    # Если заявка уже на рассмотрении — напоминаем.
+    # «Заявка в ожидании» = неодобренный зритель (роль viewer) ИЛИ спортсмен
+    # со связью CoachStudent (заявка у конкретного тренера).
+    # Открепленный тренером спортсмен: is_approved=False, роль student, БЕЗ
+    # связи CoachStudent — заявки нет, регистрируем заново.
     if user is not None and not user.is_approved:
-        await message.answer(
-            "⏳ Ваша заявка уже находится на рассмотрении у тренера.\n"
-            "Пожалуйста, дождитесь решения. 🙏"
-        )
-        return
+        if user.role == "viewer":
+            # Неодобренный зритель — заявка реально на рассмотрении
+            await message.answer(
+                "⏳ Ваша заявка зрителя находится на рассмотрении у тренера.\n"
+                "Пожалуйста, дождитесь решения. 🙏"
+            )
+            return
+        has_link = (
+            await session.execute(
+                select(CoachStudent.id)
+                .where(CoachStudent.student_id == user.id)
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if has_link is not None:
+            await message.answer(
+                "⏳ Ваша заявка уже находится на рассмотрении у тренера.\n"
+                "Пожалуйста, дождитесь решения. 🙏"
+            )
+            return
+        # Открепленный тренером спортсмен: сбрасываем запись,
+        # чтобы он прошел регистрацию заново
+        user.role = "student"
+        user.is_solo = False
+        await session.commit()
 
     # Если пользователь уже одобрен — просто показываем меню ученика
     if user is not None and user.is_approved:
@@ -404,19 +450,6 @@ async def guest_pick_coach(callback: CallbackQuery, session: AsyncSession):
     ).scalar_one_or_none()
 
     solo_transition = False
-    if existing is not None and not existing.is_solo:
-        # Уже на рассмотрении ИЛИ уже одобренный спортсмен/зритель
-        if existing.is_approved:
-            await callback.answer(
-                "✅ Вы уже занимаетесь с тренером — новая заявка не нужна.",
-                show_alert=True,
-            )
-        else:
-            await callback.answer(
-                "⏳ Ваша заявка уже на рассмотрении у тренера.", show_alert=True
-            )
-        return
-
     if existing is not None and existing.is_solo:
         # Переход из Соло: сбрасываем рейтинговый прогресс полностью.
         # Логи тренировок (TrickLog) и архив соло-тренировок остаются —
@@ -428,6 +461,35 @@ async def guest_pick_coach(callback: CallbackQuery, session: AsyncSession):
         existing.level = 1
         existing.xp = 0
         existing.title = "Новичок"
+        new_user = existing
+        await session.commit()
+    elif existing is not None:
+        # Пользователь уже есть в базе (в т.ч. открепленный тренером).
+        # НИКОГДА не создаем вторую запись с тем же telegram_id (UNIQUE) —
+        # переиспользуем существующую, сбросив флаг одобрения.
+        has_link = (
+            await session.execute(
+                select(CoachStudent.id)
+                .where(CoachStudent.student_id == existing.id)
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if existing.is_approved:
+            await callback.answer(
+                "✅ Вы уже занимаетесь с тренером — новая заявка не нужна.",
+                show_alert=True,
+            )
+            return
+        if has_link is not None:
+            # Есть связь с тренером — заявка действительно на рассмотрении
+            await callback.answer(
+                "⏳ Ваша заявка уже на рассмотрении у тренера.", show_alert=True
+            )
+            return
+        # Открепленный тренером: заявки нет, отправляем новую этому тренеру
+        existing.role = "student"
+        existing.is_approved = False
+        existing.is_solo = False
         new_user = existing
         await session.commit()
     else:
@@ -558,8 +620,13 @@ async def viewer_reg_relation(
     existing = (
         await session.execute(select(User).where(User.telegram_id == tg_id))
     ).scalar_one_or_none()
-    if existing:
-        await message.answer("⏳ Ваша заявка уже на рассмотрении у тренера. 🙏")
+
+    # Зритель попадает в базу только ПОСЛЕ подтверждения тренером:
+    # запись создаем неодобренной (is_approved=False), роль viewer.
+    # Если запись уже есть (неодобренный зритель/открепленный спортсмен) —
+    # ПЕРЕИСПОЛЬЗУЕМ ее, а не создаем дубликат с тем же telegram_id.
+    if existing is not None and existing.is_approved:
+        await message.answer("✅ Вы уже зарегистрированы и одобрены тренером.")
         return
 
     athlete = await session.get(User, target_id)
@@ -567,28 +634,44 @@ async def viewer_reg_relation(
         await message.answer("❌ Спортсмен не найден. Отправьте /start заново.")
         return
 
-    # Зритель попадает в базу только ПОСЛЕ подтверждения тренером:
-    # запись создаем неодобренной (is_approved=False), роль viewer.
-    new_viewer = User(
-        telegram_id=tg_id,
-        full_name=message.from_user.full_name or "Зритель",
-        role="viewer",
-        is_approved=False,
-        viewer_for_id=athlete.id,
-        relation=relation,
-        level=1,
-    )
-    session.add(new_viewer)
-    await session.commit()
+    if existing is not None:
+        # Переиспользуем существующую запись (прошлый зритель или открепленный)
+        existing.role = "viewer"
+        existing.is_approved = False
+        existing.is_solo = False
+        existing.viewer_for_id = athlete.id
+        existing.relation = relation
+        new_viewer = existing
+        await session.commit()
+    else:
+        new_viewer = User(
+            telegram_id=tg_id,
+            full_name=message.from_user.full_name or "Зритель",
+            role="viewer",
+            is_approved=False,
+            viewer_for_id=athlete.id,
+            relation=relation,
+            level=1,
+        )
+        session.add(new_viewer)
+        await session.commit()
 
-    # Заявку зрителя отправляем тренеру выбранного спортсмена
+    # Заявку зрителя отправляем тренеру выбранного спортсмена.
+    # Если запись переиспользована (new_viewer.id был в базе), при отмене
+    # заявки возвращаем ей прежние поля, а не удаляем из базы.
+    reused = existing is not None
     if athlete.is_solo:
         await message.answer(
             "❌ Этот спортсмен тренируется в одиночном режиме —\n"
             "наблюдение за ним недоступно. Выберите другого спортсмена."
         )
-        await session.delete(new_viewer)
-        await session.commit()
+        if reused:
+            new_viewer.viewer_for_id = None
+            new_viewer.relation = None
+            await session.commit()
+        else:
+            await session.delete(new_viewer)
+            await session.commit()
         return
 
     coach = await get_coach_for_student(session, athlete.id)
@@ -597,8 +680,13 @@ async def viewer_reg_relation(
             "❌ У этого спортсмена нет тренера, заявку некому одобрить.\n"
             "Выберите другого спортсмена."
         )
-        await session.delete(new_viewer)
-        await session.commit()
+        if reused:
+            new_viewer.viewer_for_id = None
+            new_viewer.relation = None
+            await session.commit()
+        else:
+            await session.delete(new_viewer)
+            await session.commit()
         return
 
     try:

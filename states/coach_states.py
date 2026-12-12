@@ -5,6 +5,11 @@ class CoachRegistrationStates(StatesGroup):
     waiting_for_name = State()       # Ожидание ФИО спортсмена
     waiting_for_birth_date = State() # Ожидание даты рождения
 
+class StudentManageStates(StatesGroup):
+    """Редактирование карточки существующего ученика тренером"""
+    waiting_for_name = State()       # Новое ФИО ученика
+    waiting_for_birth_date = State() # Новая дата рождения
+
 class WorkoutCreationStates(StatesGroup):
     """Сценарий создания и заполнения тренировки тренером"""
     waiting_for_date = State()       # Ожидание даты проведения тренировки

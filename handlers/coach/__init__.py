@@ -16,6 +16,7 @@ from aiogram import Router
 
 from handlers.coach import (
     menu,
+    students,
     handbook,
     workout,
     trick_flow,
@@ -31,6 +32,7 @@ router = Router()
 # даты/статуса профиля) должны перехватывать нажатие раньше общего
 # безстейт-хэндлера отмены из menu.py, который показывает меню тренера.
 router.include_router(stats.router)
+router.include_router(students.router)
 router.include_router(menu.router)
 router.include_router(handbook.router)
 router.include_router(workout.router)

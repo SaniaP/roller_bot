@@ -65,7 +65,7 @@ def get_coach_main_menu_sync(
     else:
         builder.row(KeyboardButton(text=workout_btn_text))
     builder.row(
-        KeyboardButton(text="👤 Добавить ученика"),
+        KeyboardButton(text="👥 Мои ученики"),
         KeyboardButton(text="📚 Справочник трюков"),
     )
     builder.row(
@@ -73,6 +73,12 @@ def get_coach_main_menu_sync(
         KeyboardButton(text="🏆 Рейтинг"),
     )
     return builder.as_markup(resize_keyboard=True)
+
+
+def get_students_cancel_kb() -> ReplyKeyboardMarkup:
+    """Reply-клавиатура для FSM-сценариев управления учениками:
+    только кнопка отмены (сами сценарии живут в handlers/coach/students.py)."""
+    return get_cancel_keyboard()
 
 
 def get_cancel_keyboard() -> ReplyKeyboardMarkup:
