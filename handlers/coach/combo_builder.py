@@ -95,6 +95,12 @@ async def _restore_menu_after_combo(
     student_id = data.get("combo_student_id")
     workout_id = data.get("combo_workout_id")
 
+    # Куда возвращаться: по ТОЧКЕ ВХОДА в конструктор, а не по эвристике
+    # «кто нажал». Иначе тренер-спортсмен (is_athlete_mode), заполняющий
+    # тренировку сам себе через карточку тренера, ошибочно улетает в
+    # Reply-меню активной тренировки спортсмена вместо карточки ученика.
+    by_student_entry = data.get("combo_by_student")
+
     saver = (
         await session.execute(
             select(User).where(User.telegram_id == message_or_callback.from_user.id)
@@ -112,7 +118,18 @@ async def _restore_menu_after_combo(
 
     # === ЛОГИКА УЧЕНИКА (и тренера в режиме спортсмена, который сохраняет СВОЮ
     # личную тренировку) ===
-    if saver and saver.id == student_id and (saver.role == "student" or saver.is_athlete_mode):
+    if by_student_entry is not None:
+        is_student_flow = bool(by_student_entry)
+    else:
+        # Fallback для старых сессий без маркера точки входа:
+        # прежняя эвристика «кто реально нажал»
+        is_student_flow = bool(
+            saver
+            and saver.id == student_id
+            and (saver.role == "student" or saver.is_athlete_mode)
+        )
+
+    if is_student_flow:
         items = data.get("combo_items") or []
         combo_points = 0.0
         combo_xp = 0
@@ -326,6 +343,7 @@ async def combo_start(
         combo_prev_result=None,
         combo_id=str(uuid.uuid4()),
         combo_needs_review=False,  # тренер вносит лично - подтверждение не требуется
+        combo_by_student=False,  # вход из карточки тренера — отмена ведет в карточку
     )
     await state.set_state(ComboBuilderStates.choosing_first_trick)
 

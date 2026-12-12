@@ -623,6 +623,7 @@ async def student_start_combo(
         combo_prev_result=None,
         combo_id=str(uuid.uuid4()),
         combo_needs_review=True,  # ученик отправляет самостоятьно - ждет подтверждения
+        combo_by_student=True,  # вход из меню ученика — отмена ведет в тренировочное меню
     )
 
     cats = (await session.execute(select(Trick.category).distinct())).scalars().all()
