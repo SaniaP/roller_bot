@@ -568,6 +568,20 @@ async def cb_link_tg_confirm(
             .all()
         )
         if solo_reg_ids:
+            # Сначала запоминаем ID тренировок (после удаления регистраций
+            # подзапрос по ним уже ничего не вернет), затем чистим регистрации
+            # и закрываем тренировки по явному списку.
+            solo_workout_ids = (
+                (
+                    await session.execute(
+                        select(WorkoutRegistration.workout_id).where(
+                            WorkoutRegistration.id.in_(solo_reg_ids)
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
             await session.execute(
                 delete(WorkoutRegistration).where(
                     WorkoutRegistration.id.in_(solo_reg_ids)
@@ -576,11 +590,7 @@ async def cb_link_tg_confirm(
             await session.execute(
                 update(Workout)
                 .where(
-                    Workout.id.in_(
-                        select(WorkoutRegistration.workout_id).where(
-                            WorkoutRegistration.id.in_(solo_reg_ids)
-                        )
-                    ),
+                    Workout.id.in_(solo_workout_ids),
                     Workout.is_solo.is_(True),
                     Workout.status == STATUS_ACTIVE,
                 )
@@ -660,7 +670,11 @@ async def cb_link_tg_confirm(
     done_text = (
         f"✅ Telegram ID <b>{tg_id}</b> привязан к ученику "
         f"<b>{escape(adopt.full_name)}</b> (ID {adopt.id}) — вся история сохранена."
-        + (f"\n🗑 Пустой соло-профиль «{escape(draft_full_name)}» удален." if draft_full_name else "")
+        + (
+            f"\n🗑 Пустой соло-профиль «{escape(draft_full_name)}» удален."
+            if draft_full_name
+            else ""
+        )
         if adopt_solo and adopt
         else f"✅ Telegram ID <b>{tg_id}</b> привязан."
     )
