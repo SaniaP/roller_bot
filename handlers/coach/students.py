@@ -19,11 +19,12 @@ from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
-from sqlalchemy import select, delete, func
+from sqlalchemy import select, delete, update, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models import (
     STATUS_ACTIVE,
+    STATUS_CLOSED,
     User,
     CoachStudent,
     WorkoutRegistration,
@@ -469,9 +470,9 @@ async def student_link_tg_input(
                 f"🔗 Пользователь с этим Telegram ID уже есть в базе — "
                 f"соло-спортсмен <b>{escape(existing.full_name or '?')}</b> "
                 "(без истории тренировок).\n\n"
-                f"Привязать его профиль к ученику "
+                f"Привязать этот ID к ученику "
                 f"<b>{escape(student.full_name)}</b>? "
-                "Черновик будет удален, останется только его профиль:",
+                "Пустой соло-профиль будет удален, вся история останется у ученика:",
                 reply_markup=InlineKeyboardBuilder()
                 .button(
                     text="✅ Подтвердить",
@@ -540,28 +541,93 @@ async def cb_link_tg_confirm(
         adopt_solo = True
 
     if adopt_solo and existing:
-        # Усыновление: соло-профиль становится учеником тренера,
-        # локальный черновик ученика удаляем (он пустой по определению
-        # сценария: тренер создавал его вручную без истории).
-        adopt = existing
-        draft_full_name = student.full_name
-        adopt.is_solo = False
-        adopt.is_approved = True
+        # Слияние профилей: ПУСТОЙ соло-профиль (existing) удаляем,
+        # а его Telegram ID переезжает на ПОЛНЫЙ профиль ученика (student)
+        # со всей историей тренировок, логами, уровнем и XP.
+        # Имя/дата/телефон/статус ученика не трогаются.
+        solo_full_name = existing.full_name
+        solo_id = existing.id
+
+        # 1) Закрываем холостые соло-тренировки соло-профиля (логов на них
+        #    нет — is_empty_solo проверил), удаления тренировок не делаем.
+        solo_reg_ids = (
+            (
+                await session.execute(
+                    select(WorkoutRegistration.id).where(
+                        WorkoutRegistration.student_id == solo_id,
+                        WorkoutRegistration.workout_id.in_(
+                            select(Workout.id).where(
+                                Workout.is_solo.is_(True),
+                                Workout.status == STATUS_ACTIVE,
+                            )
+                        ),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if solo_reg_ids:
+            await session.execute(
+                delete(WorkoutRegistration).where(
+                    WorkoutRegistration.id.in_(solo_reg_ids)
+                )
+            )
+            await session.execute(
+                update(Workout)
+                .where(
+                    Workout.id.in_(
+                        select(WorkoutRegistration.workout_id).where(
+                            WorkoutRegistration.id.in_(solo_reg_ids)
+                        )
+                    ),
+                    Workout.is_solo.is_(True),
+                    Workout.status == STATUS_ACTIVE,
+                )
+                .values(status=STATUS_CLOSED)
+            )
+
+        # 2) Переносим оставшиеся записи/логи соло-профиля на профиль ученика
+        #    (на всякий случай — у пустого их быть не должно, но безопасно).
+        await session.execute(
+            update(WorkoutRegistration)
+            .where(WorkoutRegistration.student_id == solo_id)
+            .values(student_id=student.id)
+        )
+        await session.execute(
+            update(TrickLog)
+            .where(TrickLog.student_id == solo_id)
+            .values(student_id=student.id)
+        )
+
+        # 3) Удаляем соло-профиль и назначаем его TG ID полному профилю
+        await session.execute(
+            delete(CoachStudent).where(CoachStudent.student_id == solo_id)
+        )
+        await session.delete(existing)
         await session.flush()
+        student.telegram_id = tg_id
+
+        # 4) Перекрепляем связь тренер-ученик (связь на student уже должна быть)
         coach = await get_coach_by_tg(session, callback.from_user.id)
         if coach:
-            await session.execute(
-                delete(CoachStudent).where(CoachStudent.student_id == adopt.id)
-            )
-            session.add(CoachStudent(coach_id=coach.id, student_id=adopt.id))
-        await session.delete(student)
+            link = (
+                await session.execute(
+                    select(CoachStudent).where(
+                        CoachStudent.coach_id == coach.id,
+                        CoachStudent.student_id == student.id,
+                    )
+                )
+            ).scalar_one_or_none()
+            if not link:
+                session.add(CoachStudent(coach_id=coach.id, student_id=student.id))
         await session.flush()
-        student_id = adopt.id
-        notify_name = adopt.full_name
+        adopt = student
+        student_id = student.id
+        draft_full_name = solo_full_name
     else:
         adopt = None
         draft_full_name = None
-        notify_name = student.full_name
 
     student = await session.get(User, student_id)
     student.telegram_id = tg_id
@@ -592,9 +658,9 @@ async def cb_link_tg_confirm(
         logger.warning(f"Не удалось уведомить ученика {student_id}: {e}")
 
     done_text = (
-        f"✅ Соло-профиль <b>{escape(adopt.full_name)}</b> привязан "
-        f"и закреплен за вами (ID {adopt.id})."
-        + (f"\nЧерновик «{escape(draft_full_name)}» удален." if draft_full_name else "")
+        f"✅ Telegram ID <b>{tg_id}</b> привязан к ученику "
+        f"<b>{escape(adopt.full_name)}</b> (ID {adopt.id}) — вся история сохранена."
+        + (f"\n🗑 Пустой соло-профиль «{escape(draft_full_name)}» удален." if draft_full_name else "")
         if adopt_solo and adopt
         else f"✅ Telegram ID <b>{tg_id}</b> привязан."
     )
@@ -762,14 +828,29 @@ async def check_student_history(session: AsyncSession, student: User) -> bool:
 
 
 async def is_empty_solo(session: AsyncSession, user: User) -> bool:
-    """Соло-спортсмен с нулевой историей: ни тренировок/логов/прогресса,
-    ни активных записей. Такой профиль можно безопасно привязать тренеру."""
-    return (
-        user.role == "student"
-        and bool(user.is_solo)
-        and not await check_student_history(session, user)
-        and not await has_pending_registrations(session, user.id)
+    """Соло-спортсмен с нулевой историей: ни тренировок у тренера, ни логов,
+    ни прогресса. Собственные незакрытые соло-тренировки (Workout.is_solo)
+    историей не считаются и привязке не мешают."""
+    if user.role != "student" or not user.is_solo:
+        return False
+    if user.level > 1 or user.xp > 0:
+        return False
+    # Записи на тренировки тренера (не свои соло)
+    reg = await session.execute(
+        select(WorkoutRegistration.id)
+        .join(Workout, Workout.id == WorkoutRegistration.workout_id)
+        .where(
+            WorkoutRegistration.student_id == user.id,
+            Workout.is_solo.is_(False),
+        )
+        .limit(1)
     )
+    if reg.scalar_one_or_none() is not None:
+        return False
+    log = await session.execute(
+        select(TrickLog.id).where(TrickLog.student_id == user.id).limit(1)
+    )
+    return log.scalar_one_or_none() is None
 
 
 async def has_pending_registrations(session: AsyncSession, student_id: int) -> bool:
