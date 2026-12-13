@@ -263,14 +263,23 @@ async def cb_student_edit_list(callback: CallbackQuery, session: AsyncSession):
 # ==========================================
 
 
-async def student_card_kb(student_id: int):
+async def student_card_kb(student_id: int, session: AsyncSession | None = None):
     from aiogram.utils.keyboard import InlineKeyboardBuilder
+
+    has_tg = False
+    if session is not None:
+        st = await session.get(User, student_id)
+        has_tg = bool(st and st.telegram_id)
 
     builder = InlineKeyboardBuilder()
     builder.button(text="📝 Имя", callback_data=f"st_name_{student_id}")
     builder.button(text="🎂 Дата рождения", callback_data=f"st_birth_{student_id}")
     builder.button(text="🏅 Статус", callback_data=f"st_title_{student_id}")
-    builder.button(text="🔗 Привязать Telegram", callback_data=f"st_tg_{student_id}")
+    # Кнопка привязки видна только ученикам без Telegram
+    if not has_tg:
+        builder.button(
+            text="🔗 Привязать Telegram", callback_data=f"st_tg_{student_id}"
+        )
     builder.button(text="👀 Зрители", callback_data=f"st_viewers_{student_id}")
     builder.button(text="❌ Удалить/Открепить", callback_data=f"st_del_{student_id}")
     builder.button(text="🔙 Назад", callback_data="student_edit_list")
@@ -326,7 +335,7 @@ async def cb_edit_student(
 
     await callback.message.edit_text(
         await render_student_card(session, student_id),
-        reply_markup=await student_card_kb(student_id),
+        reply_markup=await student_card_kb(student_id, session),
         parse_mode="HTML",
     )
     await callback.answer()
@@ -424,8 +433,19 @@ async def student_edit_birth(
 # ВАЖНО: только строго st_tg_{id} (без суффиксов), иначе перехватываем
 # st_tg_confirm_{id} и зацикливаем ввод ID.
 @router.callback_query(F.data.regexp(r"^st_tg_(\d+)$"))
-async def cb_link_tg_start(callback: CallbackQuery, state: FSMContext):
+async def cb_link_tg_start(
+    callback: CallbackQuery, state: FSMContext, session: AsyncSession
+):
     student_id = int(callback.data.split("_")[-1])
+    student = await session.get(User, student_id)
+    # Защита: у ученика уже есть Telegram — кнопка должна быть скрыта,
+    # но на случай старого инлайн-сообщения сообщаем и не входим в FSM.
+    if student and student.telegram_id:
+        await callback.answer(
+            f"⚠️ У ученика уже есть привязка к Telegram (ID {student.telegram_id}).",
+            show_alert=True,
+        )
+        return
     await state.set_state(StudentManageStates.waiting_for_tg_id)
     await state.update_data(student_id=student_id)
     from keyboards.coach_kb import get_students_cancel_kb
@@ -684,7 +704,7 @@ async def cb_link_tg_confirm(
     )
     await callback.message.answer(
         await render_student_card(session, student_id),
-        reply_markup=await student_card_kb(student_id),
+        reply_markup=await student_card_kb(student_id, session),
         parse_mode="HTML",
     )
     await callback.answer("Привязано")
@@ -710,7 +730,7 @@ async def cb_set_title(callback: CallbackQuery, session: AsyncSession):
         await session.commit()
     await callback.message.edit_text(
         await render_student_card(session, student_id),
-        reply_markup=await student_card_kb(student_id),
+        reply_markup=await student_card_kb(student_id, session),
         parse_mode="HTML",
     )
     await callback.answer(f"Статус: {title}")
@@ -813,7 +833,7 @@ async def cb_viewer_detach(
                 logger.warning(f"Не удалось уведомить зрителя {viewer_id}: {e}")
     await callback.message.edit_text(
         await render_student_card(session, student_id),
-        reply_markup=await student_card_kb(student_id),
+        reply_markup=await student_card_kb(student_id, session),
         parse_mode="HTML",
     )
     await callback.answer("Зритель отвязан")
@@ -1075,7 +1095,7 @@ async def cb_cancel_manage(
     if student_id:
         await callback.message.edit_text(
             await render_student_card(session, student_id),
-            reply_markup=await student_card_kb(student_id),
+            reply_markup=await student_card_kb(student_id, session),
             parse_mode="HTML",
         )
     else:
@@ -1087,6 +1107,6 @@ async def reopen_student_card(message: Message, session: AsyncSession, student_i
     """После успешного редактирования заново показываем карточку ученика."""
     await message.answer(
         await render_student_card(session, student_id),
-        reply_markup=await student_card_kb(student_id),
+        reply_markup=await student_card_kb(student_id, session),
         parse_mode="HTML",
     )
