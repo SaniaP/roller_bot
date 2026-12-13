@@ -18,6 +18,7 @@ from aiogram import Router, F
 from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
+from aiogram.utils.keyboard import InlineKeyboardBuilder
 from sqlalchemy import select, delete, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -268,6 +269,7 @@ async def student_card_kb(student_id: int):
     builder.button(text="📝 Имя", callback_data=f"st_name_{student_id}")
     builder.button(text="🎂 Дата рождения", callback_data=f"st_birth_{student_id}")
     builder.button(text="🏅 Статус", callback_data=f"st_title_{student_id}")
+    builder.button(text="🔗 Привязать Telegram", callback_data=f"st_tg_{student_id}")
     builder.button(text="👀 Зрители", callback_data=f"st_viewers_{student_id}")
     builder.button(text="❌ Удалить/Открепить", callback_data=f"st_del_{student_id}")
     builder.button(text="🔙 Назад", callback_data="student_edit_list")
@@ -411,6 +413,201 @@ async def student_edit_birth(
     await state.clear()
     await message.answer("✅ Дата рождения обновлена.")
     await reopen_student_card(message, session, data["student_id"])
+
+
+# ==========================================
+# РЕДАКТИРОВАНИЕ: ПРИВЯЗКА TELEGRAM
+# ==========================================
+
+
+# ВАЖНО: только строго st_tg_{id} (без суффиксов), иначе перехватываем
+# st_tg_confirm_{id} и зацикливаем ввод ID.
+@router.callback_query(F.data.regexp(r"^st_tg_(\d+)$"))
+async def cb_link_tg_start(callback: CallbackQuery, state: FSMContext):
+    student_id = int(callback.data.split("_")[-1])
+    await state.set_state(StudentManageStates.waiting_for_tg_id)
+    await state.update_data(student_id=student_id)
+    from keyboards.coach_kb import get_students_cancel_kb
+
+    await callback.message.answer(
+        "🔗 Введите <b>Telegram ID</b> ученика "
+        "(число, можно получить через @userinfobot):",
+        reply_markup=get_students_cancel_kb(),
+        parse_mode="HTML",
+    )
+    await callback.answer()
+
+
+@router.message(StudentManageStates.waiting_for_tg_id)
+async def student_link_tg_input(
+    message: Message, state: FSMContext, session: AsyncSession
+):
+    text = message.text.strip() if message.text else ""
+    if text == "❌ Отмена":
+        await cancel_from_fsm(message, state, session)
+        return
+    if not text.lstrip("-").isdigit():
+        await message.answer("⚠️ Telegram ID — это число. Введите его еще раз:")
+        return
+    tg_id = int(text)
+    # Ищем пользователя с таким TG ID: он может существовать как соло-спортсмен
+    existing = (
+        await session.execute(select(User).where(User.telegram_id == tg_id))
+    ).scalar_one_or_none()
+    data = await state.get_data()
+    student_id = data["student_id"]
+    if existing and existing.id != student_id:
+        if await is_empty_solo(session, existing):
+            # Соло-спортсмен без истории — можно привязать (усыновление профиля)
+            await state.update_data(pending_tg_id=tg_id, adopt_solo=True)
+            student = await session.get(User, student_id)
+            if not student:
+                await state.clear()
+                await message.answer("⚠️ Ученик не найден.")
+                return
+            await message.answer(
+                f"🔗 Пользователь с этим Telegram ID уже есть в базе — "
+                f"соло-спортсмен <b>{escape(existing.full_name or '?')}</b> "
+                "(без истории тренировок).\n\n"
+                f"Привязать его профиль к ученику "
+                f"<b>{escape(student.full_name)}</b>? "
+                "Черновик будет удален, останется только его профиль:",
+                reply_markup=InlineKeyboardBuilder()
+                .button(
+                    text="✅ Подтвердить",
+                    callback_data=f"st_tg_confirm_{student_id}",
+                )
+                .button(text="❌ Отмена", callback_data="cancel_manage_student")
+                .adjust(1)
+                .as_markup(),
+                parse_mode="HTML",
+            )
+            await state.set_state(None)
+            return
+        await message.answer(
+            f"⚠️ Этот Telegram ID уже привязан к профилю "
+            f"<b>{escape(existing.full_name or '?')}</b> (ID {existing.id}). "
+            "Введите другой ID:",
+            parse_mode="HTML",
+        )
+        return
+    await state.update_data(pending_tg_id=tg_id, adopt_solo=False)
+    student = await session.get(User, student_id)
+    if not student:
+        await state.clear()
+        await message.answer("⚠️ Ученик не найден.")
+        return
+    await message.answer(
+        f"🔗 Привязать Telegram ID <b>{tg_id}</b> к ученику "
+        f"<b>{escape(student.full_name if student else '?')}</b>?",
+        reply_markup=InlineKeyboardBuilder()
+        .button(text="✅ Подтвердить", callback_data=f"st_tg_confirm_{student_id}")
+        .button(text="❌ Отмена", callback_data="cancel_manage_student")
+        .adjust(1)
+        .as_markup(),
+        parse_mode="HTML",
+    )
+    # Выходим из стейта, ожидаем подтверждение инлайн-кнопкой
+    await state.set_state(None)
+
+
+@router.callback_query(F.data.startswith("st_tg_confirm_"))
+async def cb_link_tg_confirm(
+    callback: CallbackQuery, state: FSMContext, session: AsyncSession
+):
+    student_id = int(callback.data.split("_")[-1])
+    data = await state.get_data()
+    tg_id = data.get("pending_tg_id")
+    adopt_solo = bool(data.get("adopt_solo"))
+    if tg_id is None:
+        await callback.answer("Сначала введите Telegram ID", show_alert=True)
+        return
+    student = await session.get(User, student_id)
+    if not student:
+        await callback.answer("Ученик не найден", show_alert=True)
+        return
+    # Проверяем занятость ID другим профилем
+    existing = (
+        await session.execute(select(User).where(User.telegram_id == tg_id))
+    ).scalar_one_or_none()
+    if existing and existing.id != student_id:
+        # Соло-пустой пользователь: усыновляем его профиль вместо конфликта
+        if not await is_empty_solo(session, existing):
+            await callback.answer(
+                "Этот Telegram ID уже привязан к другому профилю", show_alert=True
+            )
+            return
+        adopt_solo = True
+
+    if adopt_solo and existing:
+        # Усыновление: соло-профиль становится учеником тренера,
+        # локальный черновик ученика удаляем (он пустой по определению
+        # сценария: тренер создавал его вручную без истории).
+        adopt = existing
+        draft_full_name = student.full_name
+        adopt.is_solo = False
+        adopt.is_approved = True
+        await session.flush()
+        coach = await get_coach_by_tg(session, callback.from_user.id)
+        if coach:
+            await session.execute(
+                delete(CoachStudent).where(CoachStudent.student_id == adopt.id)
+            )
+            session.add(CoachStudent(coach_id=coach.id, student_id=adopt.id))
+        await session.delete(student)
+        await session.flush()
+        student_id = adopt.id
+        notify_name = adopt.full_name
+    else:
+        adopt = None
+        draft_full_name = None
+        notify_name = student.full_name
+
+    student = await session.get(User, student_id)
+    student.telegram_id = tg_id
+    await session.commit()
+    await state.clear()
+
+    # Подтягиваем аватарку из Telegram (если есть), телефон не трогаем
+    photo_note = ""
+    try:
+        photos = await callback.bot.get_user_profile_photos(user_id=tg_id, limit=1)
+        if photos.total_count > 0:
+            student.photo_file_id = photos.photos[0][-1].file_id
+            await session.commit()
+            photo_note = "\n🖼 Аватарка подтянута из Telegram."
+    except Exception as e:
+        logger.warning(f"Не удалось получить фото для {tg_id}: {e}")
+
+    try:
+        await callback.bot.send_message(
+            chat_id=tg_id,
+            text=(
+                "👋 Ваш Telegram привязан к профилю ученика "
+                f"<b>{escape(student.full_name)}</b>."
+            ),
+            parse_mode="HTML",
+        )
+    except Exception as e:
+        logger.warning(f"Не удалось уведомить ученика {student_id}: {e}")
+
+    done_text = (
+        f"✅ Соло-профиль <b>{escape(adopt.full_name)}</b> привязан "
+        f"и закреплен за вами (ID {adopt.id})."
+        + (f"\nЧерновик «{escape(draft_full_name)}» удален." if draft_full_name else "")
+        if adopt_solo and adopt
+        else f"✅ Telegram ID <b>{tg_id}</b> привязан."
+    )
+    await callback.message.edit_text(
+        done_text + photo_note,
+        parse_mode="HTML",
+    )
+    await callback.message.answer(
+        await render_student_card(session, student_id),
+        reply_markup=await student_card_kb(student_id),
+        parse_mode="HTML",
+    )
+    await callback.answer("Привязано")
 
 
 # ==========================================
@@ -562,6 +759,17 @@ async def check_student_history(session: AsyncSession, student: User) -> bool:
         select(TrickLog.id).where(TrickLog.student_id == student.id).limit(1)
     )
     return log.scalar_one_or_none() is not None
+
+
+async def is_empty_solo(session: AsyncSession, user: User) -> bool:
+    """Соло-спортсмен с нулевой историей: ни тренировок/логов/прогресса,
+    ни активных записей. Такой профиль можно безопасно привязать тренеру."""
+    return (
+        user.role == "student"
+        and bool(user.is_solo)
+        and not await check_student_history(session, user)
+        and not await has_pending_registrations(session, user.id)
+    )
 
 
 async def has_pending_registrations(session: AsyncSession, student_id: int) -> bool:

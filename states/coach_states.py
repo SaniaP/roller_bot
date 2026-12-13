@@ -9,6 +9,7 @@ class StudentManageStates(StatesGroup):
     """Редактирование карточки существующего ученика тренером"""
     waiting_for_name = State()       # Новое ФИО ученика
     waiting_for_birth_date = State() # Новая дата рождения
+    waiting_for_tg_id = State()      # Telegram ID для привязки
 
 class WorkoutCreationStates(StatesGroup):
     """Сценарий создания и заполнения тренировки тренером"""
