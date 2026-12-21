@@ -66,6 +66,13 @@ PRIZES = [
     },
 ]
 
+# Пользователи, которых нужно исключить из рейтинга (по id).
+EXCLUDE_USER_IDS = {58}
+# Исключать пользователей с ролью coach (тренеров), выступающих в рейтинге.
+EXCLUDE_COACH_ROLE = True
+# Трюк, который считается "подводящим" и пропускается при выборе коронного трюка.
+EXCLUDE_CROWN_TRICK_ID = 117
+
 AGE_LABELS = {
     AGE_KIDS: "Дети до 8 лет",
     AGE_TEENS: "8-17 лет",
@@ -106,6 +113,7 @@ async def _trick_stats(session, student_ids):
         await session.execute(
             select(
                 TrickLog.student_id,
+                Trick.id,
                 Trick.name,
                 TrickLog.calculated_points,
                 TrickLog.calculated_xp,
@@ -119,7 +127,7 @@ async def _trick_stats(session, student_ids):
 
 def _aggregate_trick_logs(rows):
     stats = {}
-    for student_id, name, points, xp in rows:
+    for student_id, trick_id, name, points, xp in rows:
         item = stats.setdefault(
             student_id,
             {
@@ -132,16 +140,24 @@ def _aggregate_trick_logs(rows):
             candidate = (points, xp or 0, trick_name)
             if item["hardest"] is None or candidate > item["hardest"]:
                 item["hardest"] = candidate
-        item["crown"][trick_name] = item["crown"].get(trick_name, 0) + (xp or 0)
+        if trick_id == EXCLUDE_CROWN_TRICK_ID:
+            continue
+        entry = item["crown"].setdefault(trick_id, {"name": trick_name, "xp": 0})
+        entry["xp"] += xp or 0
 
     result = {}
     for student_id, item in stats.items():
         hardest = item["hardest"]
-        crown_name, crown_xp = (
-            max(item["crown"].items(), key=lambda pair: (pair[1], pair[0]))
+        crown_id, crown_entry = (
+            max(
+                item["crown"].items(),
+                key=lambda pair: (pair[1]["xp"], pair[1]["name"]),
+            )
             if item["crown"]
-            else (None, 0)
+            else (None, None)
         )
+        crown_name = crown_entry["name"] if crown_entry else None
+        crown_xp = crown_entry["xp"] if crown_entry else 0
         result[student_id] = {
             "hardest_name": hardest[2] if hardest else None,
             "hardest_points": hardest[0] if hardest else None,
@@ -159,6 +175,8 @@ async def _eligible_items(session):
     students = [
         st for st in students
         if workout_count.get(st.id, 0) >= MIN_WORKOUTS
+        and st.id not in EXCLUDE_USER_IDS
+        and not (EXCLUDE_COACH_ROLE and st.role == "coach")
     ]
     student_ids = [st.id for st in students]
 
