@@ -124,9 +124,16 @@ EMOJI_FONT_PATHS = [
 
 
 def _load_font(paths, size):
+    tried = []
     for path in paths:
-        if os.path.exists(path):
-            return ImageFont.truetype(path, size)
+        exists = os.path.exists(path)
+        tried.append((path, exists))
+        if exists:
+            try:
+                return ImageFont.truetype(path, size)
+            except Exception as exc:
+                print(f"[FONT] существует но не загружается: {path} ({exc})")
+    print(f"[FONT] size={size} попытки: {tried}")
     raise FileNotFoundError(f"Не найден шрифт. Проверены пути: {paths}")
 
 
