@@ -124,16 +124,12 @@ EMOJI_FONT_PATHS = [
 
 
 def _load_font(paths, size):
-    tried = []
     for path in paths:
-        exists = os.path.exists(path)
-        tried.append((path, exists))
-        if exists:
+        if os.path.exists(path):
             try:
                 return ImageFont.truetype(path, size)
-            except Exception as exc:
-                print(f"[FONT] существует но не загружается: {path} ({exc})")
-    print(f"[FONT] size={size} попытки: {tried}")
+            except Exception:
+                continue
     raise FileNotFoundError(f"Не найден шрифт. Проверены пути: {paths}")
 
 
@@ -588,20 +584,21 @@ def _draw_status_right(
 # =====================================================
 # ГЛАВНАЯ ФУНКЦИЯ
 # =====================================================
-def generate_profile_overlay(athlete_data: dict) -> Image.Image:
-    overlay = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))
+def generate_profile_overlay(athlete_data: dict, mini: bool = False) -> Image.Image:
+    h = 860 if mini else HEIGHT
+    overlay = Image.new("RGBA", (WIDTH, h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
 
     # --- ВНЕШНЯЯ ДВОЙНАЯ РАМКА ---
     draw.rounded_rectangle(
-        (24, 24, WIDTH - 24, HEIGHT - 24),
+        (24, 24, WIDTH - 24, h - 24),
         radius=42,
         fill=PANEL_BG,
         outline=BRIGHT_GOLD,
         width=4,
     )
     draw.rounded_rectangle(
-        (38, 38, WIDTH - 38, HEIGHT - 38),
+        (38, 38, WIDTH - 38, h - 38),
         radius=34,
         outline=(255, 220, 150, 100),
         width=2,
@@ -639,6 +636,7 @@ def generate_profile_overlay(athlete_data: dict) -> Image.Image:
         stroke_width=2,
         stroke_fill=(25, 10, 30, 255),
         emoji_font=emoji_font,
+        emoji_scale=0.6,
     )
 
     # --- БЕЙДЖ УРОВНЯ ---
@@ -805,138 +803,139 @@ def generate_profile_overlay(athlete_data: dict) -> Image.Image:
         fill=LABEL_COLOR,
     )
 
-    # --- ДОСТИЖЕНИЯ / МОТИВАЦИЯ ---
-    content_top = trick2_top + trick2_h + 34
-    awards = athlete_data.get("awards") or []
+    # --- ДОСТИЖЕНИЯ / МОТИВАЦИЯ (только в полной карточке) ---
+    if not mini:
+        content_top = trick2_top + trick2_h + 34
+        awards = athlete_data.get("awards") or []
 
-    if awards:
-        draw.text((72, content_top), "ДОСТИЖЕНИЯ", font=FONT_HEADING, fill=GOLD)
+        if awards:
+            draw.text((72, content_top), "ДОСТИЖЕНИЯ", font=FONT_HEADING, fill=GOLD)
 
-        row_y = content_top + 48
-        row_height = 58
-        row_gap = 10
-        bottom_limit = 1120  # футер на 1150, запас ~30px
+            row_y = content_top + 48
+            row_height = 58
+            row_gap = 10
+            bottom_limit = 1120  # футер на 1150, запас ~30px
 
-        sorted_awards = sorted(awards, key=lambda item: item["rank"])
+            sorted_awards = sorted(awards, key=lambda item: item["rank"])
 
-        for award in sorted_awards:
-            if row_y + row_height > bottom_limit:
-                break
+            for award in sorted_awards:
+                if row_y + row_height > bottom_limit:
+                    break
 
-            # Подблок достижения
+                # Подблок достижения
+                draw.rounded_rectangle(
+                    (72, row_y, WIDTH - 72, row_y + row_height),
+                    radius=14,
+                    fill=AWARD_BG,
+                    outline=(145, 120, 185, 110),
+                    width=2,
+                )
+
+                # Медаль
+                medal_size = 36
+                medal_file = f"medal_{award['rank']}.png"
+                icon_medal = _load_icon(medal_file, medal_size)
+                medal_x = 88
+                medal_y = row_y + (row_height - medal_size) // 2
+
+                if icon_medal.getbbox() is not None:
+                    overlay.paste(icon_medal, (medal_x, medal_y), icon_medal)
+                else:
+                    fill_col = GOLD if award["rank"] == 1 else (184, 191, 209, 255)
+                    draw.ellipse(
+                        (medal_x, medal_y, medal_x + medal_size, medal_y + medal_size),
+                        fill=fill_col,
+                    )
+                    num_font = _load_font(BOLD_FONT_PATHS, 17)
+                    num_w = _text_width(draw, str(award["rank"]), num_font)
+                    draw.text(
+                        (
+                            medal_x + (medal_size - num_w) // 2,
+                            medal_y + (medal_size - 20) // 2,
+                        ),
+                        str(award["rank"]),
+                        font=num_font,
+                        fill=(24, 16, 30, 255),
+                    )
+
+                # Текст достижения — без «N место», шрифтом заголовка,
+                # по центру по вертикали относительно медали
+                text = str(award.get("text", ""))
+                text_font = _fit_font(
+                    draw,
+                    text,
+                    BOLD_FONT_PATHS,
+                    21,
+                    13,
+                    WIDTH - 72 - (medal_x + medal_size + 16) - 20,
+                    0,
+                )
+                text_x = medal_x + medal_size + 16
+                bbox = draw.textbbox((0, 0), text, font=text_font)
+                text_h = bbox[3] - bbox[1]
+                text_y = row_y + (row_height - text_h) // 2 - bbox[1]
+                _draw_mixed_text(
+                    draw,
+                    (text_x, text_y),
+                    text,
+                    text_font,
+                    WHITE,
+                    emoji_font=_emoji_font_for(text_font),
+                )
+
+                row_y += row_height + row_gap
+
+        else:
+            # Нет достижений → сразу «ТВОЙ ПУТЬ ГЕРОЯ», без слова ДОСТИЖЕНИЯ
+            phrase = random.choice(MOTIVATION_PHRASES)
+            box_top_m = content_top + 4
+            box_bottom_m = 1060
+            box_h = box_bottom_m - box_top_m
+
             draw.rounded_rectangle(
-                (72, row_y, WIDTH - 72, row_y + row_height),
-                radius=14,
+                (72, box_top_m, WIDTH - 72, box_bottom_m),
+                radius=20,
                 fill=AWARD_BG,
                 outline=(145, 120, 185, 110),
                 width=2,
             )
 
-            # Медаль
-            medal_size = 36
-            medal_file = f"medal_{award['rank']}.png"
-            icon_medal = _load_icon(medal_file, medal_size)
-            medal_x = 88
-            medal_y = row_y + (row_height - medal_size) // 2
-
-            if icon_medal.getbbox() is not None:
-                overlay.paste(icon_medal, (medal_x, medal_y), icon_medal)
-            else:
-                fill_col = GOLD if award["rank"] == 1 else (184, 191, 209, 255)
-                draw.ellipse(
-                    (medal_x, medal_y, medal_x + medal_size, medal_y + medal_size),
-                    fill=fill_col,
-                )
-                num_font = _load_font(BOLD_FONT_PATHS, 17)
-                num_w = _text_width(draw, str(award["rank"]), num_font)
-                draw.text(
-                    (
-                        medal_x + (medal_size - num_w) // 2,
-                        medal_y + (medal_size - 20) // 2,
-                    ),
-                    str(award["rank"]),
-                    font=num_font,
-                    fill=(24, 16, 30, 255),
-                )
-
-            # Текст достижения — без «N место», шрифтом заголовка,
-            # по центру по вертикали относительно медали
-            text = str(award.get("text", ""))
-            text_font = _fit_font(
-                draw,
-                text,
-                BOLD_FONT_PATHS,
-                21,
-                13,
-                WIDTH - 72 - (medal_x + medal_size + 16) - 20,
-                0,
-            )
-            text_x = medal_x + medal_size + 16
-            bbox = draw.textbbox((0, 0), text, font=text_font)
-            text_h = bbox[3] - bbox[1]
-            text_y = row_y + (row_height - text_h) // 2 - bbox[1]
-            _draw_mixed_text(
-                draw,
-                (text_x, text_y),
-                text,
-                text_font,
-                WHITE,
-                emoji_font=_emoji_font_for(text_font),
-            )
-
-            row_y += row_height + row_gap
-
-    else:
-        # Нет достижений → сразу «ТВОЙ ПУТЬ ГЕРОЯ», без слова ДОСТИЖЕНИЯ
-        phrase = random.choice(MOTIVATION_PHRASES)
-        box_top_m = content_top + 4
-        box_bottom_m = 1060
-        box_h = box_bottom_m - box_top_m
-
-        draw.rounded_rectangle(
-            (72, box_top_m, WIDTH - 72, box_bottom_m),
-            radius=20,
-            fill=AWARD_BG,
-            outline=(145, 120, 185, 110),
-            width=2,
-        )
-
-        # Заголовок: +28 → +34 (на 6 px ниже)
-        _center_text(
-            draw,
-            "ТВОЙ ПУТЬ ГЕРОЯ",
-            box_top_m + 34,
-            FONT_HEADING,
-            GOLD,
-            2,
-            (0, 0, 0, 200),
-        )
-        # Разделитель: +76 → +82 (следует за заголовком)
-        draw.line(
-            (WIDTH // 2 - 150, box_top_m + 82, WIDTH // 2 + 150, box_top_m + 82),
-            fill=BRIGHT_GOLD,
-            width=2,
-        )
-
-        phrase_font = _load_font(BOLD_FONT_PATHS, 24)
-        lines = _wrap_by_width(draw, phrase, phrase_font, WIDTH - 144 - 70)
-        line_height = 38
-        total_height = len(lines) * line_height
-        # База +105 → +100, резерв 125 → 131 (учитывает сдвиг заголовка/разделителя)
-        phrase_y = box_top_m + 100 + max(0, (box_h - 131 - total_height) // 2)
-        for index, line in enumerate(lines):
+            # Заголовок: +28 → +34 (на 6 px ниже)
             _center_text(
                 draw,
-                line,
-                phrase_y + index * line_height,
-                phrase_font,
-                WHITE,
-                1,
-                (0, 0, 0, 180),
+                "ТВОЙ ПУТЬ ГЕРОЯ",
+                box_top_m + 34,
+                FONT_HEADING,
+                GOLD,
+                2,
+                (0, 0, 0, 200),
+            )
+            # Разделитель: +76 → +82 (следует за заголовком)
+            draw.line(
+                (WIDTH // 2 - 150, box_top_m + 82, WIDTH // 2 + 150, box_top_m + 82),
+                fill=BRIGHT_GOLD,
+                width=2,
             )
 
+            phrase_font = _load_font(BOLD_FONT_PATHS, 24)
+            lines = _wrap_by_width(draw, phrase, phrase_font, WIDTH - 144 - 70)
+            line_height = 38
+            total_height = len(lines) * line_height
+            # База +105 → +100, резерв 125 → 131 (учитывает сдвиг заголовка/разделителя)
+            phrase_y = box_top_m + 100 + max(0, (box_h - 131 - total_height) // 2)
+            for index, line in enumerate(lines):
+                _center_text(
+                    draw,
+                    line,
+                    phrase_y + index * line_height,
+                    phrase_font,
+                    WHITE,
+                    1,
+                    (0, 0, 0, 180),
+                )
+
     # --- ПОДВАЛ (увеличен на ~15%, текст отцентрован по иконкам) ---
-    social_y = 1150
+    social_y = trick2_top + trick2_h + 24 if mini else 1150
     social_font = FONT_FOOTER
     inst_text = "roller_heroes"
     tg_text = "roller_heroes_bot"

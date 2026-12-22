@@ -137,4 +137,72 @@ async def cmd_profile(message: Message) -> None:
 router.message.register(cmd_profile, F.text.regexp(r"^/profile(\s+\d+)?\s*$"))
 
 
+async def render_mini_profile_card(
+    viewer_telegram_id: int,
+    target_user_id: int,
+) -> bytes | None:
+    """Собирает PNG-мини-карточку профиля (без блоков достижений/мотивации). None — доступ запрещён."""
+    async with async_session() as session:
+        allowed = await _is_allowed_to_view(session, viewer_telegram_id, target_user_id)
+        if not allowed:
+            return None
+
+        resolved = (
+            await session.execute(
+                select(User.id).where(
+                    (User.id == target_user_id) | (User.telegram_id == target_user_id)
+                )
+            )
+        ).first()
+        if resolved is None:
+            return None
+        db_user_id = resolved[0]
+
+        data = await build_profile_card_data(session, db_user_id)
+
+    overlay = await asyncio.to_thread(generate_profile_overlay, data, mini=True)
+
+    def _composite() -> bytes:
+        buf = io.BytesIO()
+        overlay.save(buf, format="PNG", optimize=True)
+        return buf.getvalue()
+
+    return await asyncio.to_thread(_composite)
+
+
+async def cmd_mini_profile(message: Message) -> None:
+    parts = (message.text or "").split()
+
+    target_id: int | None = None
+    if len(parts) >= 2:
+        try:
+            target_id = int(parts[1])
+        except ValueError:
+            await message.answer(NOT_A_NUMBER_TEXT)
+            return
+
+    viewer_id = message.from_user.id
+    if target_id is None:
+        target_id = viewer_id
+
+    try:
+        png_bytes = await render_mini_profile_card(viewer_id, target_id)
+    except Exception:
+        logger.exception("mini profile card failed for user_id=%s", target_id)
+        await message.answer(ERROR_TEXT)
+        return
+
+    if png_bytes is None:
+        await message.answer(NO_ACCESS_TEXT)
+        return
+
+    await message.answer_document(
+        BufferedInputFile(png_bytes, filename=f"mini_profile_{target_id}.png")
+    )
+
+
+# /mini_profile и /mini_profile <user.id>
+router.message.register(cmd_mini_profile, F.text.regexp(r"^/mini_profile(\s+\d+)?\s*$"))
+
+
 __all__ = ["router"]
