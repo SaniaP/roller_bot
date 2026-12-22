@@ -87,8 +87,11 @@ HARDEST_TRICK_BP = 24.5
 # ШРИФТЫ (ПУТИ АДАПТИРОВАНЫ ПОД AMVERA/LINUX)
 # =====================================================
 # Шрифт для эмодзи (Seguiemj на Windows, NotoColorEmoji на Linux).
+# Сначала системные пути (чтобы на Windows всё работало как раньше),
+# затем assets/fonts/ как fallback для Amvera/Linux.
 EMOJI_FONT_PATHS = [
     os.path.join(WINDOWS_FONT_DIR, "seguiemj.ttf"),
+    os.path.join(CUSTOM_FONT_DIR, "NotoColorEmoji.ttf"),
     "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
     "/System/Library/Fonts/Apple Color Emoji.ttc",
 ]
@@ -215,6 +218,21 @@ def _draw_mixed_text(
 
 def _text_contains_emoji(text):
     return bool(_EMOJI_RE.search(text))
+
+
+def _emoji_font_for(font):
+    """Безопасная загрузка эмодзи-шрифта под кегль font.
+    Цветные эмодзи-шрифты (seguiemj/NotoColorEmoji) часто имеют
+    минимальный bitmap-размер, поэтому при неудаче пробуем 19 px.
+    Возвращает None, если шрифт не найден или размер невалиден.
+    """
+    try:
+        return _load_font(EMOJI_FONT_PATHS, int(font.size))
+    except OSError:
+        try:
+            return _load_font(EMOJI_FONT_PATHS, max(19, int(font.size)))
+        except OSError:
+            return None
 
 
 TITLE_FONT_PATHS = [
@@ -432,10 +450,7 @@ def _draw_status_right(
     #    Поэтому строку рисуем сегмент за сегментом с накоплением x.
     emoji_font = None
     if _text_contains_emoji(status):
-        try:
-            emoji_font = _load_font(EMOJI_FONT_PATHS, int(status_font.size))
-        except FileNotFoundError:
-            emoji_font = None
+        emoji_font = _emoji_font_for(status_font)
 
     shadow_fill = (15, 8, 28, 170)
 
@@ -559,12 +574,7 @@ def generate_profile_overlay(athlete_data: dict) -> Image.Image:
     # --- ИМЯ ---
     athlete_name = str(athlete_data["name"])
     name_font = _fit_font(draw, athlete_name, NAME_FONT_PATHS, 60, 34, WIDTH - 150, 2)
-    emoji_font = None
-    if _text_contains_emoji(athlete_name):
-        try:
-            emoji_font = _load_font(EMOJI_FONT_PATHS, int(name_font.size))
-        except FileNotFoundError:
-            emoji_font = None
+    emoji_font = _emoji_font_for(name_font) if _text_contains_emoji(athlete_name) else None
     _draw_mixed_text(
         draw,
         (72, 132),
@@ -816,11 +826,7 @@ def generate_profile_overlay(athlete_data: dict) -> Image.Image:
                 text,
                 text_font,
                 WHITE,
-                emoji_font=(
-                    _load_font(EMOJI_FONT_PATHS, int(text_font.size))
-                    if _text_contains_emoji(text)
-                    else None
-                ),
+                emoji_font=_emoji_font_for(text_font),
             )
 
             row_y += row_height + row_gap

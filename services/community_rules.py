@@ -19,7 +19,6 @@ while _root != os.path.dirname(_root):
     _root = os.path.dirname(_root)
 if _root not in sys.path:
     sys.path.insert(0, _root)
-os.chdir(_root)
 
 from models import (  # noqa: E402
     STATUS_CLOSED,
