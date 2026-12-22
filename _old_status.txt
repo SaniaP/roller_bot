@@ -1,0 +1,141 @@
+﻿def _draw_status_right(
+    overlay, draw, status, right_x, center_y, max_width, emoji_font=None
+):
+    """
+    Отрисовывает статус справа с золотым градиентом, тенью и тильдами по бокам.
+    """
+    status = status.strip()
+    if not status:
+        return
+
+    # Тильды по бокам статуса (заменяют квадратики-звёздочки)
+    tilde_font = _load_font(BOLD_FONT_PATHS, 30)
+    tilde_char = "~"
+    tb = draw.textbbox((0, 0), tilde_char, font=tilde_font, stroke_width=1)
+    tilde_w = tb[2] - tb[0]
+    tilde_h = tb[3] - tb[1]
+    tilde_gap = 6
+    side_reserve = (tilde_w + tilde_gap) * 2
+
+    text_max_width = max(40, max_width - side_reserve)
+    status_font = _fit_font(
+        draw, status, STATUS_FONT_PATHS, 27, 14, text_max_width, stroke_width=1
+    )
+
+    bbox = draw.textbbox((0, 0), status, font=status_font, stroke_width=1)
+    tw = bbox[2] - bbox[0]
+    th = bbox[3] - bbox[1]
+
+    total_w = tw + side_reserve
+    start_x = right_x - total_w
+
+    # Вертикальное центрирование статуса
+    text_y = center_y - th // 2 - bbox[1]
+    text_x = start_x + tilde_w + tilde_gap
+
+    # 1) Мягкая тень + 2) золотой градиент — только для не-эмодзи сегментов.
+    #    Эмодзи нельзя пропускать через общий текст: основной шрифт не имеет
+    #    их глифов и рисует tofu-квадраты (и в тени, и в градиентной маске).
+    #    Поэтому строку рисуем сегмент за сегментом с накоплением x.
+    emoji_font = None
+    if _text_contains_emoji(status):
+        try:
+            emoji_font = _load_font(EMOJI_FONT_PATHS, int(status_font.size))
+        except FileNotFoundError:
+            emoji_font = None
+
+    shadow_fill = (15, 8, 28, 170)
+
+    # Ширины сегментов (обычный текст — штатным шрифтом, эмодзи — спрайтом).
+    def _seg_width(kind: str, part: str) -> int:
+        if kind == "emoji":
+            return int(status_font.size * 1.15) + 4
+        return _text_width(draw, part, status_font, 1)
+
+    segments = []
+    last = 0
+    for m in _EMOJI_RE.finditer(status):
+        if m.start() > last:
+            segments.append(("text", status[last : m.start()]))
+        segments.append(("emoji", m.group()))
+        last = m.end()
+    if last < len(status):
+        segments.append(("text", status[last:]))
+
+    seg_total_w = sum(_seg_width(k, p) for k, p in segments)
+    # Выравнивание по правому краю, как было задумано изначально.
+    sx = right_x - side_reserve - seg_total_w
+
+    for kind, part in segments:
+        seg_w = _seg_width(kind, part)
+        if kind == "emoji" and emoji_font is not None:
+            _draw_mixed_text(
+                draw,
+                (sx, text_y),
+                part,
+                status_font,
+                WHITE,
+                stroke_width=0,
+                emoji_font=emoji_font,
+            )
+        else:
+            # тень
+            draw.text(
+                (sx, text_y + 2),
+                part,
+                font=status_font,
+                fill=shadow_fill,
+                stroke_width=1,
+                stroke_fill=shadow_fill,
+            )
+            # золотой градиент через маску для этого сегмента
+            pad = 2
+            gw = seg_w + pad * 2
+            gh = th + pad * 2
+            sb = draw.textbbox((0, 0), part, font=status_font, stroke_width=1)
+            mask = Image.new("L", (gw, gh), 0)
+            mdraw = ImageDraw.Draw(mask)
+            mdraw.text(
+                (pad - sb[0], pad - sb[1]),
+                part,
+                font=status_font,
+                fill=255,
+                stroke_width=1,
+                stroke_fill=255,
+            )
+            grad = Image.new("RGBA", (gw, gh), (0, 0, 0, 0))
+            gdraw = ImageDraw.Draw(grad)
+            for row in range(gh):
+                t = row / max(1, gh - 1)
+                r = int(BRIGHT_GOLD[0] * (1 - t) + GOLD[0] * t)
+                g = int(BRIGHT_GOLD[1] * (1 - t) + GOLD[1] * t)
+                b = int(BRIGHT_GOLD[2] * (1 - t) + GOLD[2] * t)
+                gdraw.line((0, row, gw, row), fill=(r, g, b, 255))
+            overlay.paste(grad, (int(sx) - pad + sb[0], text_y - pad + sb[1]), mask)
+        sx += seg_w
+
+    # 3) Тильды слева и справа
+    tilde_y = center_y - tilde_h // 2 - tb[1]
+    left_tilde_x = start_x
+    right_tilde_x = right_x - tilde_w
+
+    for tx in (left_tilde_x, right_tilde_x):
+        # тень
+        draw.text(
+            (tx, tilde_y + 2),
+            tilde_char,
+            font=tilde_font,
+            fill=(15, 8, 28, 170),
+            stroke_width=1,
+            stroke_fill=(15, 8, 28, 170),
+        )
+        # золото
+        draw.text(
+            (tx, tilde_y),
+            tilde_char,
+            font=tilde_font,
+            fill=BRIGHT_GOLD,
+            stroke_width=1,
+            stroke_fill=(120, 80, 30, 200),
+        )
+

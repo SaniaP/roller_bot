@@ -16,6 +16,7 @@ from middlewares.db_middleware import DbSessionMiddleware
 from handlers.common import router as common_router  
 from handlers.coach import router as coach_router
 from handlers.student import router as student_router
+from handlers.profile import router as profile_router
 
 # Добавили импорт движка и базы моделей
 from database import engine, Base 
@@ -117,6 +118,7 @@ async def main():
     dp.include_router(coach_router)
     dp.include_router(student_router)
     dp.include_router(common_router)
+    dp.include_router(profile_router)
     # Сообщение в консоль о старте
     print("🚀 Бот роллер-школы успешно запущен и готов к работе!")
 

@@ -25,14 +25,13 @@ from services.community_rules import (
     age_bucket,
 )
 
-
 # Короткие метки возрастных категорий для карточки профиля.
 # Ключи — реальные значения age_bucket(). Для карточки нужны именно короткие.
 SHORT_AGE_LABELS = {
-    AGE_KIDS:   "5-7",
-    AGE_TEENS:  "8-17",
+    AGE_KIDS: "5-7",
+    AGE_TEENS: "8-17",
     AGE_ADULTS: "18+",
-    None:       "не указан",
+    None: "не указан",
 }
 
 # Трюк, который считается «подводящим» и пропускается при выборе коронного.
@@ -51,12 +50,12 @@ class ProfileCardData(TypedDict, total=False):
     # --- ОБЯЗАТЕЛЬНЫЕ ---
     name: str
     level: int
-    progress: float          # 0..100
-    bp: float                # best_points
-    age_category: str        # короткая метка из SHORT_AGE_LABELS
+    progress: float  # 0..100
+    bp: float  # best_points
+    age_category: str  # короткая метка из SHORT_AGE_LABELS
 
     # --- ОПЦИОНАЛЬНЫЕ ---
-    status: str              # CUSTOM_STATUS
+    status: str  # CUSTOM_STATUS
     hardest_trick: str
     hardest_trick_bp: float
     signature_trick: str
@@ -72,6 +71,7 @@ _SNAPSHOT_TTL = 300  # 5 минут
 # =====================================================
 # ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ
 # =====================================================
+
 
 def _bucket(user: User):
     bucket = age_bucket(user.birth_date)
@@ -144,7 +144,8 @@ async def _eligible_items(session):
     best_points, workout_count = await _aggregates(session, student_ids)
 
     students = [
-        st for st in students
+        st
+        for st in students
         if workout_count.get(st.id, 0) >= MIN_WORKOUTS
         and st.id not in EXCLUDE_USER_IDS
         and not (EXCLUDE_COACH_ROLE and st.role == "coach")
@@ -161,7 +162,12 @@ async def _eligible_items(session):
     level_requirements = {item.level: item for item in level_rows.scalars().all()}
 
     items = [
-        (st, best_points.get(st.id), workout_count.get(st.id, 0), trick_stats.get(st.id, {}))
+        (
+            st,
+            best_points.get(st.id),
+            workout_count.get(st.id, 0),
+            trick_stats.get(st.id, {}),
+        )
         for st in students
     ]
     return items, level_requirements
@@ -196,13 +202,15 @@ def _age_category_ranks(items, sort_mode: str):
 
 def _short_bucket_label(bucket) -> str:
     return {
-        AGE_KIDS:   "5-7",
-        AGE_TEENS:  "8-17",
+        AGE_KIDS: "5-7",
+        AGE_TEENS: "8-17",
         AGE_ADULTS: "18+",
     }.get(bucket, "не указан")
 
 
-def prize_items(user, age_exp_ranks, absolute_exp_ranks, age_score_ranks, absolute_score_ranks):
+def prize_items(
+    user, age_exp_ranks, absolute_exp_ranks, age_score_ranks, absolute_score_ranks
+):
     """Достижения для карточки профиля.
 
     Возвращает список словарей {"rank": int, "text": str}:
@@ -210,6 +218,11 @@ def prize_items(user, age_exp_ranks, absolute_exp_ranks, age_score_ranks, absolu
     - если призов нет — пустой список (мотивацию подставит рендерер).
     """
     matches: List[AwardItem] = []
+
+    # Без указанной даты рождения возрастная категория «не указан» —
+    # в ней ранги бессмысленны (группа из 1-2 человек), награды не выдаём.
+    if age_bucket(user.birth_date) is None:
+        return matches
 
     # 1. Абсолютный зачёт • Опыт (EXP)
     rank = absolute_exp_ranks.get(user.id)
@@ -220,10 +233,12 @@ def prize_items(user, age_exp_ranks, absolute_exp_ranks, age_score_ranks, absolu
     bucket = age_bucket(user.birth_date)
     rank = age_exp_ranks.get(user.id)
     if rank is not None and rank <= 3:
-        matches.append({
-            "rank": rank,
-            "text": f"{_short_bucket_label(bucket)} • Опыт (EXP)",
-        })
+        matches.append(
+            {
+                "rank": rank,
+                "text": f"{_short_bucket_label(bucket)} • Опыт (EXP)",
+            }
+        )
 
     # 3. Абсолютный зачёт • Очки
     rank = absolute_score_ranks.get(user.id)
@@ -233,10 +248,12 @@ def prize_items(user, age_exp_ranks, absolute_exp_ranks, age_score_ranks, absolu
     # 4. Возрастной зачёт • Очки
     rank = age_score_ranks.get(user.id)
     if rank is not None and rank <= 3:
-        matches.append({
-            "rank": rank,
-            "text": f"{_short_bucket_label(bucket)} • Очки",
-        })
+        matches.append(
+            {
+                "rank": rank,
+                "text": f"{_short_bucket_label(bucket)} • Очки",
+            }
+        )
 
     return matches
 
@@ -244,6 +261,7 @@ def prize_items(user, age_exp_ranks, absolute_exp_ranks, age_score_ranks, absolu
 # =====================================================
 # СНИМОК СООБЩЕСТВА (КЭШ)
 # =====================================================
+
 
 async def _get_community_snapshot(session: AsyncSession) -> dict:
     """Полный снимок сообщества: items, level_requirements и карты рангов.
@@ -283,6 +301,7 @@ async def _get_ranks(session: AsyncSession, user_id: int) -> dict:
 # СБОРКА КАРТОЧКИ
 # =====================================================
 
+
 def _calc_progress(user, level_requirements) -> float:
     next_reqs = level_requirements.get(user.level + 1)
     if not next_reqs:
@@ -320,13 +339,24 @@ async def build_profile_card_data(
 
         progress = _calc_progress(user, snapshot["level_requirements"])
         bucket = age_bucket(user.birth_date)
+
+        # Пользователь вне рейтинга (мало тренировок и т.п.) — всё равно
+        # показываем его реальные трюки и лучший результат, а не пустышку.
+        trick_stats = _aggregate_trick_logs(await _trick_stats(session, [user.id]))
+        tricks = trick_stats.get(user.id, {})
+        best_points, _workout_count = await _aggregates(session, [user.id])
+
         return {
             "name": user.full_name or "Спортсмен",
             "level": user.level,
             "progress": progress,
-            "bp": 0.0,
+            "bp": float(best_points.get(user.id) or 0.0),
             "age_category": SHORT_AGE_LABELS.get(bucket, "не указан"),
             "status": getattr(user, "custom_status", None) or "",
+            "hardest_trick": tricks.get("hardest_name") or "",
+            "hardest_trick_bp": float(tricks.get("hardest_points") or 0.0),
+            "signature_trick": tricks.get("crown_name") or "",
+            "signature_trick_exp": int(tricks.get("crown_xp") or 0),
             "awards": [],
         }
 

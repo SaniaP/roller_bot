@@ -1,0 +1,140 @@
+# handlers/profile.py
+#
+# Хендлер команды /profile: собирает карточку профиля через
+# services.profile_card + rendering.profile_overlay и отправляет картинкой.
+#
+# Логика доступа:
+#   - /profile                     → свой профиль;
+#   - /profile <user.id>           → чужой профиль, только если пишущий
+#                                    является тренером этого спортсмена.
+
+import asyncio
+import io
+import logging
+
+from aiogram import Router, F
+from aiogram.types import Message, BufferedInputFile
+from PIL import Image
+from sqlalchemy import select
+
+from database import async_session
+from models import CoachStudent, User
+from services.profile_card import build_profile_card_data
+from rendering.profile_overlay import (
+    generate_profile_overlay,
+    WIDTH,
+    HEIGHT,
+)
+
+logger = logging.getLogger(__name__)
+
+router = Router()
+
+ERROR_TEXT = "Не удалось собрать карточку профиля. Попробуйте позже."
+NO_ACCESS_TEXT = "Просмотр чужих профилей недоступен."
+NOT_A_NUMBER_TEXT = "Укажите ID числом."
+BACKGROUND_COLOR = (10, 6, 20, 255)  # временный фон (позже заменим на картинку)
+
+
+async def _is_allowed_to_view(
+    session, viewer_telegram_id: int, target_user_id: int
+) -> bool:
+    """Свой профиль — можно; чужой — только своему тренеру."""
+    viewer = (
+        await session.execute(
+            select(User).where(User.telegram_id == viewer_telegram_id)
+        )
+    ).scalar_one_or_none()
+    if viewer is None:
+        return False
+    # Свой профиль: target может быть и telegram_id (голый /profile), и id из БД.
+    if viewer.id == target_user_id or viewer.telegram_id == target_user_id:
+        return True
+    if viewer.role == "coach":
+        link = (
+            await session.execute(
+                select(CoachStudent.id).where(
+                    CoachStudent.coach_id == viewer.id,
+                    CoachStudent.student_id == target_user_id,
+                )
+            )
+        ).first()
+        if link is not None:
+            return True
+    return False
+
+
+async def render_profile_card(
+    viewer_telegram_id: int,
+    target_user_id: int,
+) -> bytes | None:
+    """Собирает PNG-карточку профиля. None — доступ запрещён."""
+    async with async_session() as session:
+        allowed = await _is_allowed_to_view(session, viewer_telegram_id, target_user_id)
+        if not allowed:
+            return None
+
+        # target_user_id может быть telegram_id (голый /profile) или users.id
+        # (/profile <N>). build_profile_card_data ищет строго по users.id,
+        # поэтому разрешаем целевой ID в id из БД.
+        resolved = (
+            await session.execute(
+                select(User.id).where(
+                    (User.id == target_user_id) | (User.telegram_id == target_user_id)
+                )
+            )
+        ).first()
+        if resolved is None:
+            return None
+        db_user_id = resolved[0]
+
+        data = await build_profile_card_data(session, db_user_id)
+
+    # PIL синхронный — не блокируем event loop.
+    overlay = await asyncio.to_thread(generate_profile_overlay, data)
+
+    def _composite() -> bytes:
+        buf = io.BytesIO()
+        # Прозрачность сохраняем: RGB не нужен, PNG с альфа-каналом.
+        overlay.save(buf, format="PNG", optimize=True)
+        return buf.getvalue()
+
+    return await asyncio.to_thread(_composite)
+
+
+async def cmd_profile(message: Message) -> None:
+    parts = (message.text or "").split()
+
+    target_id: int | None = None
+    if len(parts) >= 2:
+        try:
+            target_id = int(parts[1])
+        except ValueError:
+            await message.answer(NOT_A_NUMBER_TEXT)
+            return
+
+    viewer_id = message.from_user.id
+    if target_id is None:
+        target_id = viewer_id
+
+    try:
+        png_bytes = await render_profile_card(viewer_id, target_id)
+    except Exception:
+        logger.exception("profile card failed for user_id=%s", target_id)
+        await message.answer(ERROR_TEXT)
+        return
+
+    if png_bytes is None:
+        await message.answer(NO_ACCESS_TEXT)
+        return
+
+    await message.answer_document(
+        BufferedInputFile(png_bytes, filename=f"profile_{target_id}.png")
+    )
+
+
+# /profile и /profile <user.id>
+router.message.register(cmd_profile, F.text.regexp(r"^/profile(\s+\d+)?\s*$"))
+
+
+__all__ = ["router"]
