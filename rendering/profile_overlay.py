@@ -39,6 +39,32 @@ CUSTOM_FONT_DIR = os.path.join(PROJECT_ROOT, "assets", "fonts")
 WINDOWS_FONT_DIR = r"C:\Windows\Fonts"
 LINUX_FONT_DIR = "/usr/share/fonts/truetype"
 
+# Linux системные шрифты с кириллицей (DejaVu / Liberation / Noto).
+# Добавляются как надёжный fallback для хостинга (Amvera/Linux),
+# где нет C:\Windows\Fonts и может не быть полного набора assets/fonts.
+LINUX_DEJAVU_DIR = os.path.join(LINUX_FONT_DIR, "dejavu")
+LINUX_LIBERATION_DIR = os.path.join(LINUX_FONT_DIR, "liberation")
+LINUX_NOTO_DIR = os.path.join(LINUX_FONT_DIR, "noto")
+
+LINUX_FONT_REGULAR = [
+    os.path.join(LINUX_DEJAVU_DIR, "DejaVuSans.ttf"),
+    os.path.join(LINUX_LIBERATION_DIR, "LiberationSans-Regular.ttf"),
+    os.path.join(LINUX_NOTO_DIR, "NotoSans-Regular.ttf"),
+]
+LINUX_FONT_BOLD = [
+    os.path.join(LINUX_DEJAVU_DIR, "DejaVuSans-Bold.ttf"),
+    os.path.join(LINUX_LIBERATION_DIR, "LiberationSans-Bold.ttf"),
+    os.path.join(LINUX_NOTO_DIR, "NotoSans-Bold.ttf"),
+]
+LINUX_FONT_ITALIC = [
+    os.path.join(LINUX_DEJAVU_DIR, "DejaVuSans-Oblique.ttf"),
+    os.path.join(LINUX_DEJAVU_DIR, "DejaVuSans-Italic.ttf"),
+]
+LINUX_FONT_EMOJI = [
+    os.path.join(LINUX_NOTO_DIR, "NotoColorEmoji.ttf"),
+    os.path.join(LINUX_NOTO_DIR, "NotoColorEmoji.ttc"),
+]
+
 WIDTH = 874
 HEIGHT = 1240
 
@@ -92,7 +118,7 @@ HARDEST_TRICK_BP = 24.5
 EMOJI_FONT_PATHS = [
     os.path.join(WINDOWS_FONT_DIR, "seguiemj.ttf"),
     os.path.join(CUSTOM_FONT_DIR, "NotoColorEmoji.ttf"),
-    "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
+    *LINUX_FONT_EMOJI,
     "/System/Library/Fonts/Apple Color Emoji.ttc",
 ]
 
@@ -239,19 +265,23 @@ TITLE_FONT_PATHS = [
     os.path.join(CUSTOM_FONT_DIR, "ofont.ru_Century Schoolbook.ttf"),
     os.path.join(WINDOWS_FONT_DIR, "georgiab.ttf"),
     os.path.join(LINUX_FONT_DIR, "msttcorefonts", "georgiab.ttf"),
+    *LINUX_FONT_BOLD,
 ]
 NAME_FONT_PATHS = [
     os.path.join(CUSTOM_FONT_DIR, "georgiab.ttf"),
     os.path.join(WINDOWS_FONT_DIR, "georgiab.ttf"),
     os.path.join(CUSTOM_FONT_DIR, "arialbd.ttf"),
+    *LINUX_FONT_BOLD,
 ]
 TEXT_FONT_PATHS = [
     os.path.join(CUSTOM_FONT_DIR, "arial.ttf"),
     os.path.join(WINDOWS_FONT_DIR, "arial.ttf"),
+    *LINUX_FONT_REGULAR,
 ]
 BOLD_FONT_PATHS = [
     os.path.join(CUSTOM_FONT_DIR, "arialbd.ttf"),
     os.path.join(WINDOWS_FONT_DIR, "arialbd.ttf"),
+    *LINUX_FONT_BOLD,
 ]
 
 # Шрифт для статуса (курсивный, в стиле имени/заголовка)
@@ -261,6 +291,8 @@ STATUS_FONT_PATHS = [
     os.path.join(WINDOWS_FONT_DIR, "georgiai.ttf"),
     os.path.join(WINDOWS_FONT_DIR, "ariali.ttf"),
     os.path.join(CUSTOM_FONT_DIR, "georgiab.ttf"),
+    *LINUX_FONT_ITALIC,
+    *LINUX_FONT_BOLD,
 ]
 
 FONT_TITLE = _load_font(TITLE_FONT_PATHS, 46)
