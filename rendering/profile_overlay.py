@@ -212,8 +212,18 @@ def _draw_mixed_text(
                 # с embedded_color=True. Размер шрифта эмодзи подгоняем под
                 # кегль основного текста (мин. 109 px — минимальный bitmap-размер).
                 target = max(19, int(main_font.size * emoji_scale))
-                if emoji_font.size != target:
-                    emoji_font = _load_font(EMOJI_FONT_PATHS, target)
+                if emoji_font is None or emoji_font.size != target:
+                    emoji_font = None
+                    for try_size in (target, 109):
+                        try:
+                            emoji_font = _load_font(EMOJI_FONT_PATHS, try_size)
+                            break
+                        except Exception:
+                            continue
+                if emoji_font is None:
+                    x += main_font.size
+                    continue
+                emoji_scale_factor = target / emoji_font.size if emoji_font.size != target else 1.0
                 glyph_img = Image.new(
                     "RGBA",
                     (int(emoji_font.size * 2.2), int(emoji_font.size * 2.2)),
@@ -229,6 +239,12 @@ def _draw_mixed_text(
                 bbox = glyph_img.getbbox()
                 if bbox is not None:
                     glyph_img = glyph_img.crop(bbox)
+                    # Если эмодзи загружен на нативном 109 px, а текст меньше —
+                    # уменьшаем спрайт до размера текста.
+                    if emoji_scale_factor != 1.0:
+                        new_w = max(1, int(glyph_img.width * emoji_scale_factor))
+                        new_h = max(1, int(glyph_img.height * emoji_scale_factor))
+                        glyph_img = glyph_img.resize((new_w, new_h), Image.Resampling.LANCZOS)
                     # Вертикально выравниваем по базовой линии основного текста.
                     draw._image.paste(glyph_img, (int(x), int(y)), glyph_img)
                     x += glyph_img.width
@@ -256,16 +272,16 @@ def _text_contains_emoji(text):
 def _emoji_font_for(font):
     """Безопасная загрузка эмодзи-шрифта под кегль font.
     Цветные эмодзи-шрифты (seguiemj/NotoColorEmoji) часто имеют
-    минимальный bitmap-размер, поэтому при неудаче пробуем 19 px.
+    минимальный bitmap-размер, поэтому при неудаче пробуем 109 px
+    (нативный размер NotoColorEmoji).
     Возвращает None, если шрифт не найден или размер невалиден.
     """
-    try:
-        return _load_font(EMOJI_FONT_PATHS, int(font.size))
-    except OSError:
+    for size in (int(font.size), 109):
         try:
-            return _load_font(EMOJI_FONT_PATHS, max(19, int(font.size)))
-        except OSError:
-            return None
+            return _load_font(EMOJI_FONT_PATHS, size)
+        except Exception:
+            continue
+    return None
 
 
 TITLE_FONT_PATHS = [
