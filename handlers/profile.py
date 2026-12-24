@@ -13,7 +13,7 @@ import io
 import logging
 
 from aiogram import Router, F
-from aiogram.types import Message, BufferedInputFile
+from aiogram.types import CallbackQuery, Message, BufferedInputFile
 from PIL import Image
 from sqlalchemy import select
 
@@ -203,6 +203,62 @@ async def cmd_mini_profile(message: Message) -> None:
 
 # /mini_profile и /mini_profile <user.id>
 router.message.register(cmd_mini_profile, F.text.regexp(r"^/mini_profile(\s+\d+)?\s*$"))
+
+
+# =====================================================================
+# Инлайн-кнопки профиля: «Получить мини-карточку» / «Получить карточку»
+# =====================================================================
+
+CARD_INFO_TEXT = (
+    "Вы получили свою карточку на полупрозрачном фоне, "
+    "теперь вы можете накладывать её на любую фотографию."
+)
+
+
+@router.callback_query(F.data == "profile_get_mini_card")
+async def profile_get_mini_card(callback: CallbackQuery):
+    """Мини-карточка профиля по инлайн-кнопке (та же логика, что /mini_profile)."""
+    user_id = callback.from_user.id
+    try:
+        png_bytes = await render_mini_profile_card(user_id, user_id)
+    except Exception:
+        logger.exception("mini profile card failed for user_id=%s", user_id)
+        await callback.message.answer(ERROR_TEXT)
+        await callback.answer()
+        return
+
+    if png_bytes is None:
+        await callback.answer(NO_ACCESS_TEXT, show_alert=True)
+        return
+
+    await callback.message.answer_document(
+        BufferedInputFile(png_bytes, filename=f"mini_profile_{user_id}.png")
+    )
+    await callback.message.answer(CARD_INFO_TEXT)
+    await callback.answer()
+
+
+@router.callback_query(F.data == "profile_get_card")
+async def profile_get_card(callback: CallbackQuery):
+    """Полная карточка профиля по инлайн-кнопке (та же логика, что /profile)."""
+    user_id = callback.from_user.id
+    try:
+        png_bytes = await render_profile_card(user_id, user_id)
+    except Exception:
+        logger.exception("profile card failed for user_id=%s", user_id)
+        await callback.message.answer(ERROR_TEXT)
+        await callback.answer()
+        return
+
+    if png_bytes is None:
+        await callback.answer(NO_ACCESS_TEXT, show_alert=True)
+        return
+
+    await callback.message.answer_document(
+        BufferedInputFile(png_bytes, filename=f"profile_{user_id}.png")
+    )
+    await callback.message.answer(CARD_INFO_TEXT)
+    await callback.answer()
 
 
 __all__ = ["router"]

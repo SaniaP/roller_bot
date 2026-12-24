@@ -219,7 +219,9 @@ def _draw_mixed_text(
                 if emoji_font is None:
                     x += main_font.size
                     continue
-                emoji_scale_factor = target / emoji_font.size if emoji_font.size != target else 1.0
+                emoji_scale_factor = (
+                    target / emoji_font.size if emoji_font.size != target else 1.0
+                )
                 glyph_img = Image.new(
                     "RGBA",
                     (int(emoji_font.size * 2.2), int(emoji_font.size * 2.2)),
@@ -240,7 +242,9 @@ def _draw_mixed_text(
                     if emoji_scale_factor != 1.0:
                         new_w = max(1, int(glyph_img.width * emoji_scale_factor))
                         new_h = max(1, int(glyph_img.height * emoji_scale_factor))
-                        glyph_img = glyph_img.resize((new_w, new_h), Image.Resampling.LANCZOS)
+                        glyph_img = glyph_img.resize(
+                            (new_w, new_h), Image.Resampling.LANCZOS
+                        )
                     # Вертикально выравниваем по базовой линии основного текста.
                     draw._image.paste(glyph_img, (int(x), int(y)), glyph_img)
                     x += glyph_img.width
@@ -450,6 +454,8 @@ def _draw_status_right(
         return
 
     # Тильды по бокам статуса (заменяют квадратики-звёздочки)
+    # Смещение тильды вниз относительно центра строки статуса (px).
+    TILDE_Y_OFFSET = 4
     tilde_font = _load_font(BOLD_FONT_PATHS, 30)
     tilde_char = "~"
     tb = draw.textbbox((0, 0), tilde_char, font=tilde_font, stroke_width=1)
@@ -555,8 +561,8 @@ def _draw_status_right(
             overlay.paste(grad, (int(sx) - pad + sb[0], text_y - pad + sb[1]), mask)
         sx += seg_w
 
-    # 3) Тильды слева и справа
-    tilde_y = center_y - tilde_h // 2 - tb[1]
+    # 3) Тильды слева и справа (чуть опущены вниз относительно текста)
+    tilde_y = center_y - tilde_h // 2 - tb[1] + TILDE_Y_OFFSET
     left_tilde_x = start_x
     right_tilde_x = right_x - tilde_w
 
@@ -626,7 +632,9 @@ def generate_profile_overlay(athlete_data: dict, mini: bool = False) -> Image.Im
     # --- ИМЯ ---
     athlete_name = str(athlete_data["name"])
     name_font = _fit_font(draw, athlete_name, NAME_FONT_PATHS, 60, 34, WIDTH - 150, 2)
-    emoji_font = _emoji_font_for(name_font) if _text_contains_emoji(athlete_name) else None
+    emoji_font = (
+        _emoji_font_for(name_font) if _text_contains_emoji(athlete_name) else None
+    )
     _draw_mixed_text(
         draw,
         (72, 132),

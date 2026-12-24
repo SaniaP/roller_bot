@@ -1384,9 +1384,9 @@ async def build_student_profile_text(student: User, session: AsyncSession) -> st
         age_str = "📅 <b>Возраст:</b> не указан"
 
     if student.custom_status:
-        status_str = f"💬 <b>Статус:</b> <i>«{student.custom_status}»</i>"
+        status_str = f"💬 <b>Статус:</b> <i>{student.custom_status}</i>"
     else:
-        status_str = f"💬 <b>Статус:</b> {student.title}"
+        status_str = '💬 <b>Статус:</b> не указан'
 
     params_line = f"{age_str}\n{status_str}"
 
@@ -1470,13 +1470,26 @@ async def _workout_details_kb(
                     callback_data="profile_set_birthdate",
                 )
             )
-        if student.level >= 10:
-            builder.row(
-                InlineKeyboardButton(
-                    text="✍️ Изменить статус",
-                    callback_data="profile_set_status",
-                )
+        # «Изменить статус» видна всегда: при уровне < 10 по нажатию
+        # показывается предупреждение (см. обработчик profile_set_status).
+        builder.row(
+            InlineKeyboardButton(
+                text="✍️ Изменить статус",
+                callback_data="profile_set_status",
             )
+        )
+        builder.row(
+            InlineKeyboardButton(
+                text="🪪 Получить мини-карточку",
+                callback_data="profile_get_mini_card",
+            )
+        )
+        builder.row(
+            InlineKeyboardButton(
+                text="🪪 Получить карточку",
+                callback_data="profile_get_card",
+            )
+        )
 
     builder.adjust(1)
     return builder.as_markup()
@@ -1775,7 +1788,7 @@ async def profile_set_status(
 
     if not user or user.level < 10:
         await callback.answer(
-            text="🔒 Кастомный статус доступен строго с 10-го уровня!",
+            text="Статус можно установить при достижения 10 уровня",
             show_alert=True,
         )
         return
